@@ -1,0 +1,15 @@
+.DS_Store
+._*
+__MACOSX/
+node_modules/
+.vscode/
+.idea/
+*.zip
+dist/
+
+# Local reference checkouts and analysis notes
+/MirrorPin/
+/WiPindou/
+/MirrorPin算法能力迁移评估.md
+/MirrorPin首轮迁移验证.md
+/熨烫预览实现说明.md

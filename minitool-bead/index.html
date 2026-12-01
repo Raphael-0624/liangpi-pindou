@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="format-detection" content="telephone=no">
+  <title>凉皮拼豆</title>
+  <meta name="description" content="凉皮拼豆：上传图片，生成可查看色号、调整尺寸和颜色数量的拼豆图纸。">
+  <link rel="icon" href="./assets/icons/state-1.svg">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <section class="landing" id="landing">
+      <div class="landing-bg" aria-hidden="true">
+        <div class="landing-track">
+          <img src="./assets/hero-bg.jpg" alt="">
+          <img src="./assets/hero-bg.jpg" alt="">
+        </div>
+        <div class="landing-shade"></div>
+      </div>
+      <div class="landing-content">
+        <h1>凉皮拼豆</h1>
+        <p>上传一张图片，立刻生成拼豆图纸</p>
+        <button type="button" class="primary-upload" id="btnStartUpload">上传图片</button>
+      </div>
+      <button type="button" class="author-entry" id="btnAuthor">
+        <img src="./assets/author-avatar.png" alt="">
+        <span>倒吸一口凉皮</span>
+      </button>
+    </section>
+
+    <div class="workspace hidden" id="workspace">
+      <header class="topbar">
+        <button type="button" class="brand" id="btnBrandAuthor" aria-label="查看作者信息">
+          <b>凉皮拼豆</b>
+          <span class="brand-arrow">&gt;</span>
+        </button>
+        <div class="top-actions">
+          <button type="button" class="change-btn" id="btnChangeImage">换张图</button>
+          <button type="button" class="save-btn" id="btnSave">存相册</button>
+        </div>
+      </header>
+
+      <main class="editor">
+        <section class="canvas-card" id="canvasCard" aria-label="拼豆图纸">
+          <canvas id="boardCanvas"></canvas>
+
+          <button type="button" class="canvas-info" id="btnInfo" aria-label="图纸说明">
+            <img src="./assets/icons/info.svg" alt="">
+          </button>
+
+          <button type="button" class="canvas-preview" id="btnPreview" aria-label="预览熨烫效果">
+            预览
+          </button>
+
+          <div class="canvas-loading" id="canvasLoading" role="status" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="loadingText">正在生成图纸…</span>
+          </div>
+
+          <div class="canvas-actions">
+            <button type="button" class="canvas-btn" id="btnUndo" aria-label="上一步">
+              <img src="./assets/icons/prev.svg" alt="">
+              <span>上一步</span>
+            </button>
+            <button type="button" class="canvas-btn" id="btnRedo" aria-label="下一步">
+              <img src="./assets/icons/next.svg" alt="">
+              <span>下一步</span>
+            </button>
+            <div class="canvas-spacer"></div>
+            <button type="button" class="canvas-btn auto-crop-btn" id="btnAutoCrop" hidden>
+              <img src="./assets/icons/auto-crop.svg" alt="">
+              <span>自动裁切</span>
+            </button>
+            <button type="button" class="canvas-btn display-btn" id="btnDisplay" aria-label="切换图纸显示">
+              <img id="displayIcon" src="./assets/icons/state-1.svg" alt="">
+            </button>
+          </div>
+        </section>
+
+        <section class="tool-card" aria-label="编辑工具">
+          <button type="button" class="tool-btn on" data-tool="pan">
+            <img src="./assets/icons/pan.svg" alt=""><span>拖动</span>
+          </button>
+          <button type="button" class="tool-btn" data-tool="eraser">
+            <img src="./assets/icons/eraser.svg" alt=""><span>橡皮</span>
+          </button>
+          <div class="outline-tool">
+            <span class="outline-swatch" id="outlineSwatch" aria-label="描边颜色：白色"></span>
+            <button type="button" class="tool-btn outline-btn" id="btnOutline">
+              <img src="./assets/icons/outline.svg" alt=""><span>描边</span>
+            </button>
+          </div>
+          <button type="button" class="tool-btn" id="btnMirror">
+            <img src="./assets/icons/mirror.svg" alt=""><span>镜像</span>
+          </button>
+          <button type="button" class="tool-btn" id="btnRemoveBg" aria-label="去背景">
+            <img src="./assets/icons/remove-bg.svg" alt=""><span>去背景</span>
+          </button>
+          <button type="button" class="tool-btn on" id="btnDenoise">
+            <img src="./assets/icons/denoise.svg" alt=""><span>降噪</span>
+          </button>
+        </section>
+
+        <section class="color-dock" aria-label="颜色列表">
+          <div class="color-scroll" id="colorList"></div>
+          <button type="button" class="settings-btn" id="btnSettings" aria-label="图纸设置">
+            <b id="settingColors">30色</b>
+            <span id="settingSize">52×52</span>
+          </button>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <section class="sheet" id="sheet" role="dialog" aria-modal="false" aria-hidden="true" aria-labelledby="sheetTitle">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id="sheetTitle">豆板尺寸</h2>
+      <button type="button" class="close-btn" id="sheetClose" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </section>
+
+  <div class="author-modal" id="authorModal" aria-hidden="true">
+    <button type="button" class="author-backdrop" id="authorBackdrop" aria-label="关闭"></button>
+    <section class="author-panel" role="dialog" aria-modal="true" aria-labelledby="authorTitle">
+      <h2 id="authorTitle">倒吸一口凉皮</h2>
+      <img id="authorCard" src="./assets/author-card.jpg" alt="倒吸一口凉皮的小红书主页">
+      <button type="button" class="author-save" id="btnSaveAuthorCard">保存</button>
+      <button type="button" class="author-close" id="btnCloseAuthorCard" aria-label="关闭">×</button>
+    </section>
+  </div>
+
+  <div class="iron-preview-modal" id="ironPreviewModal" aria-hidden="true">
+    <button type="button" class="iron-preview-backdrop" id="ironPreviewBackdrop" aria-label="关闭预览"></button>
+    <section class="iron-preview-panel" role="dialog" aria-modal="true" aria-labelledby="ironPreviewTitle">
+      <header class="iron-preview-head">
+        <div>
+          <h2 id="ironPreviewTitle">熨烫预览</h2>
+          <p><b id="ironPresetName">闪粉</b><span id="ironPresetHint">清晰方格上散布细小亮片与闪烁高光</span></p>
+        </div>
+        <button type="button" class="iron-preview-close" id="ironPreviewClose" aria-label="关闭">×</button>
+      </header>
+      <div class="iron-preview-stage" id="ironPreviewStage">
+        <canvas id="ironPreviewBase" class="iron-preview-canvas" aria-label="闪粉拼豆预览"></canvas>
+        <canvas id="ironPreviewTexture" class="iron-preview-canvas iron-preview-texture" aria-label="闪粉质感"></canvas>
+      </div>
+      <div class="iron-preview-actions">
+        <button type="button" class="iron-preview-save" id="btnSaveIronPreview">保存</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="imageInput" accept="image/*" hidden>
+
+  <script defer src="./js/palettes.js"></script>
+  <script defer src="./js/core.js"></script>
+  <script defer src="./js/engine.js"></script>
+  <script defer src="./js/render.js"></script>
+  <script defer src="./js/preview.js"></script>
+  <script defer src="./js/platform.js"></script>
+  <script defer src="./js/export.js"></script>
+  <script defer src="./js/app.js"></script>
+</body>
+</html>

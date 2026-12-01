@@ -33,6 +33,7 @@
   const SRGB_TO_LINEAR = new Float64Array(256);
   const DEG = Math.PI / 180;
   const EPSILON = 1e-9;
+  const FOUR_CORNER_MIN_BORDER_SHARE = 0.82;
 
   for (let i = 0; i < 256; i++) {
     const n = i / 255;
@@ -318,14 +319,14 @@
       const cornerMatch = matchingCorners(img, anchor.lab, tolerance);
       const cornerGroups = cornerMatch.count;
       const share = cluster.length / samples.length;
-      const cornerDominanceSafe = !(cornerGroups === 4 && share < 0.88);
+      const cornerDominanceSafe = !(cornerGroups === 4 && share < FOUR_CORNER_MIN_BORDER_SHARE);
       const confident = cornerDominanceSafe
         && spread <= tolerance
         && sideCount >= 1
         && cornerGroups >= 2
         && share >= 0.2
         && (strongSides >= 1 || share >= 0.5);
-      if (cornerGroups === 4 && share >= 0.3 && share < 0.88) return null;
+      if (cornerGroups === 4 && share >= 0.3 && share < FOUR_CORNER_MIN_BORDER_SHARE) return null;
       if (!confident) continue;
       if (cornerGroups > selectedCornerGroups
         || (cornerGroups === selectedCornerGroups && sideCount > selectedSides)
@@ -338,7 +339,7 @@
         selectedCornerMask = cornerMatch.matches;
       }
     }
-    if (!selected || (selectedCornerGroups === 4 && selectedShare < 0.88)) return null;
+    if (!selected || (selectedCornerGroups === 4 && selectedShare < FOUR_CORNER_MIN_BORDER_SHARE)) return null;
     const rgb = [
       median(selected.map(function (sample) { return sample.rgb[0]; })),
       median(selected.map(function (sample) { return sample.rgb[1]; })),

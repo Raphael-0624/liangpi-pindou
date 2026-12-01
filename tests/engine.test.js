@@ -173,6 +173,24 @@ const oneCornerMask = Bead.engine._test.buildForegroundMask(oneCornerBackground,
 });
 assert.equal(oneCornerMask.background, null, 'one matching corner must not auto-remove background');
 
+const fourCornerBorderSubject = image(100, 100, (x, y) => (
+  y >= 60 && x >= 20 && x < 80
+    ? [220, 50, 40, 255]
+    : [252, 238, 214, 255]
+));
+const fourCornerMask = Bead.engine._test.buildForegroundMask(fourCornerBorderSubject, {
+  mode: 'flood',
+  tolerance: 12,
+});
+assert.ok(fourCornerMask.background, 'a four-corner background around 85% of the border should be accepted');
+assert.equal(fourCornerMask.background.cornerCount, 4);
+assert.deepEqual(Array.from(fourCornerMask.background.corners), [true, true, true, true]);
+assert.equal(fourCornerMask.coverage[0], 0, 'the corner background should be removed');
+assert.ok(
+  fourCornerMask.coverage[80 * 100 + 50] > 0,
+  'a subject touching the bottom edge must remain after background removal'
+);
+
 const wrappedBorder = image(8, 8, () => [40, 40, 40, 255]);
 const wrappedAllowed = Bead.engine._test.connectedBorderSeeds(
   wrappedBorder,

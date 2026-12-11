@@ -59,6 +59,10 @@
   let R = null;
   let scheduleRebuild = null;
   let ironingPreview = null;
+  const preparedAlbum = { pattern: null, preview: null, author: null };
+  const preparingAlbum = { pattern: null, preview: null, author: null };
+  const albumVersion = { pattern: 0, preview: 0, author: 0 };
+  let patternAlbumTimer = 0;
 
   function toast(message) {
     const el = $('toast');
@@ -315,6 +319,87 @@
 
   scheduleRebuild = B.debounce(rebuild, 110);
 
+  function albumAvailable() {
+    return !!(B.platform && B.platform.available && B.platform.available()
+      && typeof B.platform.prepareAlbum === 'function');
+  }
+
+  function invalidateAlbum(type) {
+    albumVersion[type]++;
+    preparedAlbum[type] = null;
+    preparingAlbum[type] = null;
+    if (type === 'pattern' && patternAlbumTimer) {
+      clearTimeout(patternAlbumTimer);
+      patternAlbumTimer = 0;
+    }
+  }
+
+  function prepareAlbumFor(type, dataUrl) {
+    const version = albumVersion[type];
+    if (!dataUrl || !B.platform || typeof B.platform.prepareAlbum !== 'function') {
+      const unavailable = { ok: false, reason: '当前环境不支持保存到相册' };
+      preparedAlbum[type] = unavailable;
+      return Promise.resolve(unavailable);
+    }
+    let pending;
+    try {
+      pending = B.platform.prepareAlbum(dataUrl);
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    const preparedPending = Promise.resolve(pending).then(function (result) {
+      const prepared = result && result.ok
+        ? result
+        : { ok: false, reason: (result && result.reason) || '保存失败，请稍后重试' };
+      if (version === albumVersion[type]) {
+        preparedAlbum[type] = prepared;
+        preparingAlbum[type] = null;
+      }
+      return prepared;
+    }, function () {
+      const failed = { ok: false, reason: '保存失败，请稍后重试' };
+      if (version === albumVersion[type]) {
+        preparedAlbum[type] = failed;
+        preparingAlbum[type] = null;
+      }
+      return failed;
+    });
+    preparingAlbum[type] = preparedPending;
+    return preparedPending;
+  }
+
+  function patternDataUrl() {
+    return B.exporter.pattern({
+      cells: S.cells,
+      w: S.width,
+      h: S.height,
+      palette: scaledPalette(),
+      name: '凉皮拼豆',
+      sourceImage: S.img,
+      authorAvatar: S.authorAvatar && S.authorAvatar.complete ? S.authorAvatar : null,
+      board: { w: S.width, h: S.height, show: false }
+    }, S.display);
+  }
+
+  function preparePatternAlbum() {
+    return prepareAlbumFor('pattern', patternDataUrl());
+  }
+
+  function schedulePatternAlbum() {
+    invalidateAlbum('pattern');
+    if (!S.cells || !albumAvailable()) return;
+    const version = albumVersion.pattern;
+    patternAlbumTimer = setTimeout(function () {
+      patternAlbumTimer = 0;
+      if (version !== albumVersion.pattern || !S.cells || S.busy) return;
+      try {
+        preparePatternAlbum();
+      } catch (error) {
+        /* 用户点击保存时会重新准备。 */
+      }
+    }, 900);
+  }
+
   function renderAll(preserveView) {
     updateAutoCropButton();
     if (!R) return;
@@ -330,6 +415,7 @@
       R.resize();
       if (!preserveView) R.fit();
     }
+    schedulePatternAlbum();
     requestDraw();
   }
 
@@ -348,33 +434,88 @@
       toast('正在生成调整后的图纸，请稍候');
       return false;
     }
+    invalidateAlbum('preview');
     ironingPreview.setData(S.cells, S.width, S.height, scaledPalette(), S.img);
-    return ironingPreview.open();
+    const opened = ironingPreview.open();
+    if (opened) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(preparePreviewAlbum);
+      });
+    }
+    return opened;
   }
 
-  async function saveIroningPreview() {
+  function preparePreviewAlbum() {
+    const button = $('btnSaveIronPreview');
+    if (!ironingPreview || !ironingPreview.isOpen() || !albumAvailable()) {
+      if (button) {
+        button.disabled = false;
+        button.textContent = '保存';
+      }
+      return;
+    }
+    let exported;
+    try {
+      exported = ironingPreview.exportJpg();
+    } catch (error) {
+      exported = null;
+    }
+    if (!exported || !exported.dataUrl) {
+      button.disabled = false;
+      button.textContent = '保存';
+      toast('没有可保存的预览内容');
+      return;
+    }
+    const version = albumVersion.preview;
+    button.disabled = true;
+    button.textContent = '准备中…';
+    prepareAlbumFor('preview', exported.dataUrl).then(function (result) {
+      if (version !== albumVersion.preview || !ironingPreview.isOpen()) return;
+      button.disabled = false;
+      button.textContent = '保存';
+      if (!result.ok) toast(result.reason || '保存失败，请稍后重试');
+    });
+  }
+
+  function saveIroningPreview() {
     if (!ironingPreview || !ironingPreview.isOpen()) {
       toast('请先打开预览');
       return;
     }
+    if (!albumAvailable()) {
+      toast('请在小红书小工具内保存到相册');
+      return;
+    }
     const button = $('btnSaveIronPreview');
-    const originalText = button.textContent;
+    const prepared = preparedAlbum.preview;
+    if (!prepared) {
+      if (preparingAlbum.preview) {
+        toast('图片正在准备，请稍候再点保存');
+      } else {
+        toast('正在准备图片，请稍候');
+        preparePreviewAlbum();
+      }
+      return;
+    }
+    if (!prepared.ok || !prepared.api || !prepared.filePath) {
+      toast(prepared.reason || '保存失败，请稍后重试');
+      return;
+    }
     button.disabled = true;
     button.textContent = '保存中…';
-    try {
-      const exported = ironingPreview.exportJpg();
-      if (!exported || !exported.dataUrl) {
-        toast('没有可保存的预览内容');
-        return;
-      }
-      const result = await B.platform.saveAlbum(exported.dataUrl);
-      toast(result.ok ? '保存预览图成功' : (result.reason || '保存失败'));
-    } catch (error) {
-      toast('保存失败，请稍后重试');
-    } finally {
+    const done = function () {
       button.disabled = false;
-      button.textContent = originalText;
-    }
+      button.textContent = '保存';
+    };
+    Promise.resolve(prepared.api.saveImageToPhotosAlbum({
+      filePath: prepared.filePath
+    })).then(function () {
+      toast('保存预览图成功');
+      done();
+    }, function (error) {
+      toast((error && (error.errMsg || error.message)) || '保存失败，请稍后重试');
+      done();
+    });
   }
 
   function loadFile(file) {
@@ -1138,7 +1279,7 @@
     return -1;
   }
 
-  async function saveToAlbum() {
+  function saveToAlbum() {
     if (!S.cells) {
       toast('先上传一张图片');
       return;
@@ -1147,59 +1288,134 @@
       toast('正在生成调整后的图纸，请稍候');
       return;
     }
-    setBusy(true, '正在生成图片…');
-    await new Promise(function (resolve) { setTimeout(resolve, 40); });
-    try {
-      const dataUrl = B.exporter.pattern({
-        cells: S.cells,
-        w: S.width,
-        h: S.height,
-        palette: scaledPalette(),
-        name: '凉皮拼豆',
-        sourceImage: S.img,
-        authorAvatar: S.authorAvatar && S.authorAvatar.complete ? S.authorAvatar : null,
-        board: { w: S.width, h: S.height, show: false }
-      }, S.display);
-      const result = await B.platform.saveAlbum(dataUrl);
-      toast(result.ok ? '保存成功' : (result.reason || '保存失败'));
-    } catch (error) {
-      toast('保存失败，请稍后重试');
+    if (!albumAvailable()) {
+      toast('请在小红书小工具内保存到相册');
+      return;
     }
-    setBusy(false);
+    const prepared = preparedAlbum.pattern;
+    if (!prepared) {
+      if (preparingAlbum.pattern) {
+        toast('图片正在准备，请稍候再点保存');
+        preparingAlbum.pattern.then(function (result) {
+          toast(result.ok ? '图片已准备好，请再点一次“存相册”' : (result.reason || '准备保存图片失败'));
+        });
+      } else {
+        toast('正在准备图片，请稍候');
+        let pending;
+        try {
+          pending = preparePatternAlbum();
+        } catch (error) {
+          toast('保存失败，请稍后重试');
+          return;
+        }
+        pending.then(function (result) {
+          toast(result.ok ? '图片已准备好，请再点一次“存相册”' : (result.reason || '准备保存图片失败'));
+        });
+      }
+      return;
+    }
+    if (!prepared.ok || !prepared.api || !prepared.filePath) {
+      toast(prepared.reason || '保存失败，请稍后重试');
+      return;
+    }
+    const button = $('btnSave');
+    button.disabled = true;
+    button.textContent = '保存中…';
+    const done = function () {
+      button.disabled = false;
+      button.textContent = '存相册';
+    };
+    Promise.resolve(prepared.api.saveImageToPhotosAlbum({
+      filePath: prepared.filePath
+    })).then(function () {
+      toast('保存成功');
+      done();
+    }, function (error) {
+      toast((error && (error.errMsg || error.message)) || '保存失败，请稍后重试');
+      done();
+    });
   }
 
   function openAuthorCard() {
+    invalidateAlbum('author');
     $('authorModal').classList.add('open');
     $('authorModal').setAttribute('aria-hidden', 'false');
+    prepareAuthorAlbum();
   }
 
   function closeAuthorCard() {
+    invalidateAlbum('author');
     $('authorModal').classList.remove('open');
     $('authorModal').setAttribute('aria-hidden', 'true');
   }
 
-  async function saveAuthorCard() {
+  function prepareAuthorAlbum() {
     const button = $('btnSaveAuthorCard');
     const image = $('authorCard');
-    if (!image.complete || !image.naturalWidth) {
-      toast('作者图片尚未加载完成');
+    if (!albumAvailable() || !image.complete || !image.naturalWidth) {
+      button.disabled = false;
+      button.textContent = '保存';
       return;
     }
-    button.disabled = true;
-    button.textContent = '保存中…';
+    const version = albumVersion.author;
+    let dataUrl;
     try {
       const canvas = document.createElement('canvas');
       canvas.width = image.naturalWidth;
       canvas.height = image.naturalHeight;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(image, 0, 0);
-      const result = await B.platform.saveAlbum(canvas.toDataURL('image/jpeg', .92));
-      toast(result.ok ? '作者信息已保存到相册' : (result.reason || '保存失败'));
+      dataUrl = canvas.toDataURL('image/jpeg', .92);
     } catch (error) {
-      toast('保存失败，请稍后重试');
+      button.disabled = false;
+      button.textContent = '保存';
+      return;
     }
-    button.disabled = false;
-    button.textContent = '保存';
+    button.disabled = true;
+    button.textContent = '准备中…';
+    prepareAlbumFor('author', dataUrl).then(function (result) {
+      if (version !== albumVersion.author) return;
+      button.disabled = false;
+      button.textContent = '保存';
+      if (!result.ok) toast(result.reason || '保存失败，请稍后重试');
+    });
+  }
+
+  function saveAuthorCard() {
+    const button = $('btnSaveAuthorCard');
+    if (!albumAvailable()) {
+      toast('请在小红书小工具内保存到相册');
+      return;
+    }
+    const prepared = preparedAlbum.author;
+    if (!prepared) {
+      if (preparingAlbum.author) {
+        toast('图片正在准备，请稍候再点保存');
+      } else {
+        toast('正在准备图片，请稍候');
+        prepareAuthorAlbum();
+      }
+      return;
+    }
+    if (!prepared.ok || !prepared.api || !prepared.filePath) {
+      toast(prepared.reason || '保存失败，请稍后重试');
+      return;
+    }
+    button.disabled = true;
+    button.textContent = '保存中…';
+    const done = function () {
+      button.disabled = false;
+      button.textContent = '保存';
+    };
+    Promise.resolve(prepared.api.saveImageToPhotosAlbum({
+      filePath: prepared.filePath
+    })).then(function () {
+      toast('作者信息已保存到相册');
+      done();
+    }, function (error) {
+      toast((error && (error.errMsg || error.message)) || '保存失败，请稍后重试');
+      done();
+    });
   }
 
   function bindEvents() {
@@ -1271,7 +1487,13 @@
         baseCanvas: $('ironPreviewBase'),
         textureCanvas: $('ironPreviewTexture'),
         nameEl: $('ironPresetName'),
-        hintEl: $('ironPresetHint')
+        hintEl: $('ironPresetHint'),
+        onClose: function () {
+          invalidateAlbum('preview');
+          const button = $('btnSaveIronPreview');
+          button.disabled = false;
+          button.textContent = '保存';
+        }
       });
       B.openIroningPreview = openIroningPreview;
       B.setIroningPreset = function (presetId) {
@@ -1280,7 +1502,6 @@
       B.exportIroningPreview = function () {
         return ironingPreview ? ironingPreview.exportJpg() : null;
       };
-      B.saveIroningPreview = saveIroningPreview;
       B.toggleIroningPreview = function (force) {
         if (!ironingPreview) return false;
         const shouldOpen = typeof force === 'boolean' ? force : !ironingPreview.isOpen();

@@ -5,7 +5,6 @@
   const MIN = {
     storage: 9460,
     saveAlbum: 9420,
-    share: 9530,
     windowInfo: 9490
   };
 
@@ -120,52 +119,18 @@
     }
   }
 
-  async function saveAlbum(dataUrl) {
+  async function prepareAlbum(dataUrl) {
     const api = await apiFor(MIN.saveAlbum, ['saveImageToPhotosAlbum']);
-    if (!api) return { ok: false, reason: '保存相册需要小红书客户端 9.42.0 或以上' };
+    if (!api) {
+      return { ok: false, reason: '保存相册需要小红书客户端 9.42.0 或以上' };
+    }
     const file = await tempFile(dataUrl);
     if (!file.ok) return file;
-    try {
-      await api.saveImageToPhotosAlbum({ filePath: file.filePath });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: errorText(error, '保存到相册失败') };
-    }
-  }
-
-  async function shareImage(dataUrl) {
-    const api = await apiFor(MIN.share, ['share']);
-    if (!api) return { ok: false, reason: '分享图片需要小红书客户端 9.53.0 或以上，且需全屏容器' };
-    const file = await tempFile(dataUrl);
-    if (!file.ok) return file;
-    try {
-      await api.share({ type: 'image', image_resource: file.filePath });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: errorText(error, '发起分享失败') };
-    }
-  }
-
-  async function postNote(dataUrls, title, content) {
-    const api = await apiFor(9420, ['writeTempFile', 'postNote']);
-    if (!api) return { ok: false, reason: '发布笔记需要支持 postNote 的小红书客户端' };
-    const images = [];
-    for (let i = 0; i < dataUrls.length; i++) {
-      const file = await tempFile(dataUrls[i]);
-      if (!file.ok) return file;
-      images.push({ url: file.filePath });
-    }
-    try {
-      await api.postNote({
-        title: title.slice(0, 20),
-        content: content.slice(0, 1000),
-        pageType: 'photo_publish',
-        mediaInfo: { image_resources: images }
-      });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: errorText(error, '唤起发布页失败') };
-    }
+    return {
+      ok: true,
+      api: api,
+      filePath: file.filePath
+    };
   }
 
   async function applyWindowInsets() {
@@ -201,10 +166,7 @@
     getJson: getJson,
     setJson: setJson,
     remove: remove,
-    saveAlbum: saveAlbum,
-    shareImage: shareImage,
-    postNote: postNote,
-    tempFile: tempFile,
+    prepareAlbum: prepareAlbum,
     applyWindowInsets: applyWindowInsets
   };
 })();

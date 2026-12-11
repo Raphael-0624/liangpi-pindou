@@ -438,16 +438,6 @@ button:active {
   height: 21px;
 }
 
-.adjust-btn {
-  width: 40px;
-  padding: 0;
-}
-
-.adjust-btn img {
-  width: 21px;
-  height: 21px;
-}
-
 .auto-crop-btn {
   padding: 0 10px;
 }
@@ -723,9 +713,11 @@ button:active {
 }
 
 .adjust-range {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
-  height: 24px;
+  height: 26px;
   margin: 0;
   padding: 0;
   background: transparent;
@@ -741,13 +733,13 @@ button:active {
 }
 
 .adjust-range::-webkit-slider-thumb {
-  width: 20px;
-  height: 20px;
-  margin-top: -8px;
-  background: #fff;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  background: radial-gradient(circle, var(--ink) 0 2.5px, #fff 3px);
   border: 2px solid var(--ink);
   border-radius: 50%;
-  box-shadow: 0 1px 5px rgba(17, 18, 20, .18);
+  box-shadow: 0 1px 5px rgba(17, 18, 20, .22);
   -webkit-appearance: none;
   appearance: none;
 }
@@ -765,12 +757,43 @@ button:active {
 }
 
 .adjust-range::-moz-range-thumb {
-  width: 17px;
-  height: 17px;
-  background: #fff;
+  width: 14px;
+  height: 14px;
+  background: radial-gradient(circle, var(--ink) 0 2.5px, #fff 3px);
   border: 2px solid var(--ink);
   border-radius: 50%;
-  box-shadow: 0 1px 5px rgba(17, 18, 20, .18);
+  box-shadow: 0 1px 5px rgba(17, 18, 20, .22);
+}
+
+.adjust-slider {
+  position: relative;
+  height: 26px;
+}
+
+.adjust-stops {
+  position: absolute;
+  top: 13px;
+  right: 8px;
+  left: 8px;
+  z-index: 2;
+  height: 0;
+  pointer-events: none;
+}
+
+.adjust-stops i {
+  position: absolute;
+  top: 0;
+  display: block;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  background: #fff;
+  border: 1px solid #c6c6c2;
+  border-radius: 50%;
+}
+
+.adjust-stops i.on {
+  opacity: 0;
 }
 
 .adjust-ticks {

@@ -798,6 +798,13 @@
         items[i].classList.toggle('on', Number(items[i].getAttribute('data-tick')) === value);
       }
     }
+    const stopRoot = $(id + 'Stops');
+    if (stopRoot) {
+      const stops = stopRoot.querySelectorAll('[data-stop]');
+      for (let i = 0; i < stops.length; i++) {
+        stops[i].classList.toggle('on', Number(stops[i].getAttribute('data-stop')) === value);
+      }
+    }
   }
 
   function applyAdjustPreview() {
@@ -850,6 +857,16 @@
     return html + '</div>';
   }
 
+  function adjustStops(id, values, current) {
+    let html = '<div class="adjust-stops" id="' + id + 'Stops" aria-hidden="true">';
+    values.forEach(function (value, index) {
+      const percent = values.length > 1 ? index / (values.length - 1) * 100 : 0;
+      html += '<i data-stop="' + index + '"' + (index === current ? ' class="on"' : '') +
+        ' style="left:' + percent + '%"></i>';
+    });
+    return html + '</div>';
+  }
+
   function renderAdjustSheet() {
     const colorIndex = Math.max(0, COLOR_COUNTS.indexOf(S.colorCount));
     let sizeIndex = BOARD_SIZES.indexOf(S.width);
@@ -857,18 +874,27 @@
     $('sheetTitle').textContent = '图像调整';
     let html = '<div class="adjust-row"><div class="adjust-label"><span>细节</span>' +
       '<b id="adjustDetailValue">' + DETAIL_LABELS[S.adjust.detail] + '</b></div>' +
+      '<div class="adjust-slider">' +
+      adjustStops('adjustDetail', DETAIL_LABELS, S.adjust.detail) +
       '<input class="adjust-range" id="adjustDetail" type="range" min="0" max="6" step="1" value="' +
       S.adjust.detail + '" aria-label="细节">' +
+      '</div>' +
       adjustTicks('adjustDetail', DETAIL_LABELS, S.adjust.detail, true) + '</div>';
     html += '<div class="adjust-row"><div class="adjust-label"><span>颜色</span>' +
       '<b id="adjustColorValue">' + COLOR_COUNTS[colorIndex] + ' 色</b></div>' +
+      '<div class="adjust-slider">' +
+      adjustStops('adjustColor', COLOR_COUNTS, colorIndex) +
       '<input class="adjust-range" id="adjustColor" type="range" min="0" max="' +
       (COLOR_COUNTS.length - 1) + '" step="1" value="' + colorIndex + '" aria-label="颜色数量">' +
+      '</div>' +
       adjustTicks('adjustColor', COLOR_COUNTS, colorIndex, false) + '</div>';
     html += '<div class="adjust-row"><div class="adjust-label"><span>尺寸</span>' +
       '<b id="adjustSizeValue">' + S.width + ' × ' + S.height + '</b></div>' +
+      '<div class="adjust-slider">' +
+      adjustStops('adjustSize', BOARD_SIZES, sizeIndex) +
       '<input class="adjust-range" id="adjustSize" type="range" min="0" max="' +
       (BOARD_SIZES.length - 1) + '" step="1" value="' + sizeIndex + '" aria-label="尺寸">' +
+      '</div>' +
       adjustTicks('adjustSize', BOARD_SIZES, sizeIndex, false) + '</div>';
     html += '<div class="adjust-foot"><span class="adjust-hint">细节拖动即时预览，颜色和尺寸松手后生成</span>' +
       '<button type="button" class="adjust-reset" id="adjustReset">恢复默认</button></div>';

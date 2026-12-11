@@ -26,7 +26,6 @@
     palette: null,
     beadMm: 2.6,
     colorCount: 30,
-    denoise: true,
     adjust: { detail: ADJUST_DEFAULTS.detail },
     adjustApplied: { detail: ADJUST_DEFAULTS.detail },
     adjustDirty: false,
@@ -226,7 +225,7 @@
       outlineOn: false,
       outlineW: 1,
       outlineIdx: S.outlineColor,
-      denoise: S.denoise,
+      denoise: true,
       // 非正方形图片等比完整放入正方形豆板，不裁切、不拉伸。
       cropToSubject: false,
       fitMode: 'contain',
@@ -1230,11 +1229,6 @@
     $('btnRemoveBg').addEventListener('click', removeBackgroundOnce);
     tapAction($('btnOutline'), applyOutline);
     tapAction($('btnInfo'), function () { openSheet('info'); });
-    $('btnDenoise').addEventListener('click', function () {
-      S.denoise = !S.denoise;
-      this.classList.toggle('on', S.denoise);
-      scheduleRebuild();
-    });
     const tools = document.querySelectorAll('[data-tool]');
     for (let i = 0; i < tools.length; i++) {
       tools[i].addEventListener('click', function () {

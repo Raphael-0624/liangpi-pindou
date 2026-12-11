@@ -72,10 +72,10 @@ for file in minitool-bead/js/*.js; do node --check "$file" || exit 1; done
 ## 打包
 
 ```bash
-./scripts/package.sh 2.8.1
+./scripts/package.sh 2.8.2
 ```
 
-产物输出到 `dist/minitool-bead-v2.8.1.zip`，ZIP 根目录直接包含 `index.html`。
+产物输出到 `dist/minitool-bead-v2.8.2.zip`，ZIP 根目录直接包含 `index.html`。
 
 ## 兼容性与验证
 

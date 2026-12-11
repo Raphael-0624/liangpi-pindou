@@ -895,7 +895,7 @@
       (BOARD_SIZES.length - 1) + '" step="1" value="' + sizeIndex + '" aria-label="尺寸">' +
       '</div>' +
       adjustTicks('adjustSize', BOARD_SIZES, sizeIndex, false) + '</div>';
-    html += '<div class="adjust-foot"><span class="adjust-hint">细节拖动即时预览，颜色和尺寸松手后生成</span>' +
+    html += '<div class="adjust-foot">' +
       '<button type="button" class="adjust-reset" id="adjustReset">恢复默认</button></div>';
     $('sheetBody').innerHTML = html;
     updateAdjustControl('detail');

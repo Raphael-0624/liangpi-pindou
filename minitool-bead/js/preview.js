@@ -27,8 +27,10 @@
   function IroningPreview(options) {
     this.root = options.root;
     this.stage = options.stage;
+    this.bgCanvas = options.bgCanvas;
     this.baseCanvas = options.baseCanvas;
     this.textureCanvas = options.textureCanvas;
+    this.bgCtx = this.bgCanvas.getContext('2d');
     this.baseCtx = this.baseCanvas.getContext('2d');
     this.textureCtx = this.textureCanvas.getContext('2d');
     this.nameEl = options.nameEl;
@@ -39,6 +41,7 @@
     this.width = 0;
     this.height = 0;
     this.palette = null;
+    this.sourceImage = null;
     this.opened = false;
     this.geometry = null;
     this.blockCanvas = null;
@@ -66,11 +69,12 @@
     return this.opened;
   };
 
-  IroningPreview.prototype.setData = function (cells, width, height, palette) {
+  IroningPreview.prototype.setData = function (cells, width, height, palette, sourceImage) {
     this.cells = cells;
     this.width = width;
     this.height = height;
     this.palette = palette;
+    this.sourceImage = sourceImage || null;
     this.invalidateLayers();
     if (this.opened) this.resize();
   };
@@ -122,6 +126,9 @@
     this.baseCanvas.height = pixelHeight;
     this.textureCanvas.width = pixelWidth;
     this.textureCanvas.height = pixelHeight;
+    this.bgCanvas.width = pixelWidth;
+    this.bgCanvas.height = pixelHeight;
+    this.drawBackground();
 
     const padding = Math.max(16, Math.round(26 * this.dpr));
     const availableWidth = Math.max(1, pixelWidth - padding * 2);
@@ -154,6 +161,18 @@
     this.drawBase();
     this.drawTexture();
     this.startGlitter();
+  };
+
+  IroningPreview.prototype.drawBackground = function () {
+    if (!this.bgCtx) return;
+    B.visual.drawBlurredCover(this.bgCtx, this.sourceImage, this.bgCanvas.width, this.bgCanvas.height, {
+      scale: 2,
+      blur: Math.max(18, Math.round(Math.min(this.bgCanvas.width, this.bgCanvas.height) * 0.028)),
+      brightness: 0.76,
+      saturation: 0.9,
+      darkness: 0.28,
+      fallback: '#17181b'
+    });
   };
 
   IroningPreview.prototype.buildBlockLayer = function () {
@@ -189,18 +208,18 @@
     if (!blocks) return;
 
     ctx.save();
-    ctx.shadowColor = 'rgba(17,18,20,.13)';
-    ctx.shadowBlur = Math.max(18, Math.min(42, geo.cell * 3.8));
+    ctx.shadowColor = 'rgba(0,0,0,.28)';
+    ctx.shadowBlur = Math.max(22, Math.min(52, geo.cell * 4.4));
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = Math.max(8, Math.min(24, geo.cell * 1.65));
+    ctx.shadowOffsetY = Math.max(10, Math.min(30, geo.cell * 2));
     ctx.drawImage(blocks, 0, 0);
     ctx.restore();
 
     ctx.save();
-    ctx.shadowColor = 'rgba(17,18,20,.22)';
-    ctx.shadowBlur = Math.max(8, Math.min(22, geo.cell * 2));
+    ctx.shadowColor = 'rgba(0,0,0,.38)';
+    ctx.shadowBlur = Math.max(10, Math.min(28, geo.cell * 2.4));
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = Math.max(4, Math.min(14, geo.cell * 0.9));
+    ctx.shadowOffsetY = Math.max(5, Math.min(18, geo.cell * 1.15));
     ctx.drawImage(blocks, 0, 0);
     ctx.restore();
 
@@ -306,7 +325,7 @@
     };
   };
 
-  IroningPreview.prototype.exportPng = function () {
+  IroningPreview.prototype.exportJpg = function () {
     const bounds = this.contentCellBounds();
     if (!bounds) return null;
     const geo = this.geometry;
@@ -326,21 +345,29 @@
     if (!blocks) return null;
     const canvas = makeCanvas(side, side);
     const ctx = canvas.getContext('2d');
+    B.visual.drawBlurredCover(ctx, this.sourceImage, side, side, {
+      scale: 2,
+      blur: Math.max(22, Math.round(side * 0.03)),
+      brightness: 0.76,
+      saturation: 0.9,
+      darkness: 0.28,
+      fallback: '#17181b'
+    });
 
     ctx.save();
     ctx.translate(shiftX, shiftY);
     ctx.save();
-    ctx.shadowColor = 'rgba(17,18,20,.13)';
-    ctx.shadowBlur = Math.max(12, Math.min(22, geo.cell * 2.2));
+    ctx.shadowColor = 'rgba(0,0,0,.28)';
+    ctx.shadowBlur = Math.max(14, Math.min(28, geo.cell * 2.6));
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = Math.max(5, Math.min(10, geo.cell * 0.8));
+    ctx.shadowOffsetY = Math.max(7, Math.min(14, geo.cell * 1));
     ctx.drawImage(blocks, 0, 0);
     ctx.restore();
     ctx.save();
-    ctx.shadowColor = 'rgba(17,18,20,.22)';
-    ctx.shadowBlur = Math.max(6, Math.min(14, geo.cell * 1.3));
+    ctx.shadowColor = 'rgba(0,0,0,.38)';
+    ctx.shadowBlur = Math.max(8, Math.min(19, geo.cell * 1.6));
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = Math.max(3, Math.min(7, geo.cell * 0.5));
+    ctx.shadowOffsetY = Math.max(4, Math.min(9, geo.cell * 0.7));
     ctx.drawImage(blocks, 0, 0);
     ctx.restore();
     ctx.drawImage(blocks, 0, 0);
@@ -351,7 +378,7 @@
     ctx.restore();
 
     return {
-      dataUrl: canvas.toDataURL('image/png'),
+      dataUrl: canvas.toDataURL('image/jpeg', 0.92),
       width: side,
       height: side,
       cellSize: cell,

@@ -50,9 +50,11 @@
             <img src="./assets/icons/info.svg" alt="">
           </button>
 
-          <button type="button" class="canvas-preview" id="btnPreview" aria-label="预览熨烫效果">
-            预览
-          </button>
+          <div class="canvas-tools">
+            <button type="button" class="canvas-tool-btn" id="btnPreview" aria-label="预览熨烫效果">
+              预览
+            </button>
+          </div>
 
           <div class="canvas-loading" id="canvasLoading" role="status" aria-live="polite">
             <span class="spinner" aria-hidden="true"></span>
@@ -75,6 +77,9 @@
             </button>
             <button type="button" class="canvas-btn display-btn" id="btnDisplay" aria-label="切换图纸显示">
               <img id="displayIcon" src="./assets/icons/state-1.svg" alt="">
+            </button>
+            <button type="button" class="canvas-btn adjust-btn" id="btnAdjust" aria-label="调整图纸">
+              <img src="./assets/icons/adjust.svg" alt="">
             </button>
           </div>
         </section>
@@ -105,10 +110,6 @@
 
         <section class="color-dock" aria-label="颜色列表">
           <div class="color-scroll" id="colorList"></div>
-          <button type="button" class="settings-btn" id="btnSettings" aria-label="图纸设置">
-            <b id="settingColors">30色</b>
-            <span id="settingSize">52×52</span>
-          </button>
         </section>
       </main>
     </div>
@@ -144,6 +145,7 @@
         <button type="button" class="iron-preview-close" id="ironPreviewClose" aria-label="关闭">×</button>
       </header>
       <div class="iron-preview-stage" id="ironPreviewStage">
+        <canvas id="ironPreviewBg" class="iron-preview-canvas iron-preview-bg" aria-hidden="true"></canvas>
         <canvas id="ironPreviewBase" class="iron-preview-canvas" aria-label="闪粉拼豆预览"></canvas>
         <canvas id="ironPreviewTexture" class="iron-preview-canvas iron-preview-texture" aria-label="闪粉质感"></canvas>
       </div>

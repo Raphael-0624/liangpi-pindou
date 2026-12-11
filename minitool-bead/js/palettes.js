@@ -318,7 +318,7 @@
       id: id,
       name: name,
       cellMm: cellMm,
-      boards: [32, 52, 64, 96, 144],
+      boards: [32, 52, 64, 78, 104, 144],
       note: note,
       colors: pack(MARD_291)
     };

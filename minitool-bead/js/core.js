@@ -90,6 +90,42 @@
     desaturate: desaturate
   };
 
+  function drawBlurredCover(ctx, image, width, height, options) {
+    options = options || {};
+    const fallback = options.fallback || '#18191c';
+    ctx.save();
+    ctx.fillStyle = fallback;
+    ctx.fillRect(0, 0, width, height);
+    const imageWidth = image && (image.naturalWidth || image.width);
+    const imageHeight = image && (image.naturalHeight || image.height);
+    if (imageWidth && imageHeight) {
+      const scale = Math.max(width / imageWidth, height / imageHeight)
+        * (Number.isFinite(options.scale) ? options.scale : 2);
+      const drawWidth = imageWidth * scale;
+      const drawHeight = imageHeight * scale;
+      const drawX = (width - drawWidth) / 2;
+      const drawY = (height - drawHeight) / 2;
+      const blur = Number.isFinite(options.blur)
+        ? options.blur
+        : Math.max(18, Math.round(Math.min(width, height) * 0.018));
+      const brightness = Number.isFinite(options.brightness) ? options.brightness : 0.78;
+      const saturation = Number.isFinite(options.saturation) ? options.saturation : 0.9;
+      ctx.filter = 'blur(' + blur + 'px) brightness(' + brightness + ') saturate(' + saturation + ')';
+      ctx.drawImage(image, drawX, drawY, drawWidth, drawHeight);
+      ctx.filter = 'none';
+    }
+    const darkness = Number.isFinite(options.darkness) ? options.darkness : 0.24;
+    if (darkness > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,' + darkness + ')';
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.restore();
+  }
+
+  B.visual = {
+    drawBlurredCover: drawBlurredCover
+  };
+
   /* ================= 色卡预处理 ================= */
   function prepPalette(pal) {
     return pal.colors.map(function (c, i) {

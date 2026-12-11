@@ -308,11 +308,20 @@ button:active {
   height: 21px;
 }
 
-.canvas-preview {
+.canvas-tools {
   position: absolute;
   top: 12px;
   right: 12px;
   z-index: 3;
+  display: flex;
+  align-items: center;
+}
+
+.canvas-tools > * + * {
+  margin-left: 7px;
+}
+
+.canvas-tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -425,6 +434,16 @@ button:active {
 }
 
 .display-btn img {
+  width: 21px;
+  height: 21px;
+}
+
+.adjust-btn {
+  width: 40px;
+  padding: 0;
+}
+
+.adjust-btn img {
   width: 21px;
   height: 21px;
 }
@@ -590,36 +609,6 @@ button:active {
   line-height: 1.25;
 }
 
-.settings-btn {
-  display: flex;
-  flex: 0 0 88px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 62px;
-  margin-left: 7px;
-  padding: 5px 6px;
-  color: var(--ink);
-  background: #f1f1ee;
-  border-radius: 10px;
-  touch-action: manipulation;
-}
-
-.settings-btn b {
-  font-family: Menlo, Consolas, monospace;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.4;
-}
-
-.settings-btn span {
-  margin-top: 2px;
-  color: #737479;
-  font-family: Menlo, Consolas, monospace;
-  font-size: 10px;
-  line-height: 1.4;
-}
-
 .sheet {
   position: fixed;
   top: auto;
@@ -649,10 +638,11 @@ button:active {
   transition: transform .22s ease-out, visibility 0s linear 0s;
 }
 
-.sheet.sheet-full {
-  top: calc(var(--content-top) + 8px);
-  bottom: calc(var(--safe-bottom) + 8px);
-  height: auto;
+.sheet.sheet-adjust {
+  max-height: 340px;
+}
+
+.sheet.sheet-info {
   max-height: none;
 }
 
@@ -700,6 +690,141 @@ button:active {
   color: var(--muted);
   font-size: 10px;
   line-height: 1.55;
+}
+
+.adjust-reset {
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.adjust-reset:active {
+  opacity: .55;
+}
+
+.adjust-row + .adjust-row {
+  margin-top: 8px;
+}
+
+.adjust-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 0;
+  color: #55565a;
+  font-size: 11px;
+}
+
+.adjust-label b {
+  color: var(--ink);
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.adjust-range {
+  display: block;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: none;
+}
+
+.adjust-range::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(to right, var(--ink) 0%, var(--ink) var(--fill, 65%), #e7e7e4 var(--fill, 65%), #e7e7e4 100%);
+  border-radius: 2px;
+}
+
+.adjust-range::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  box-shadow: 0 1px 5px rgba(17, 18, 20, .18);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.adjust-range::-moz-range-track {
+  height: 4px;
+  background: #e7e7e4;
+  border-radius: 2px;
+}
+
+.adjust-range::-moz-range-progress {
+  height: 4px;
+  background: var(--ink);
+  border-radius: 2px;
+}
+
+.adjust-range::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  box-shadow: 0 1px 5px rgba(17, 18, 20, .18);
+}
+
+.adjust-ticks {
+  display: flex;
+  align-items: flex-start;
+  margin-top: -1px;
+  padding: 0 2px;
+  color: #a4a5a7;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 8px;
+  line-height: 1.25;
+}
+
+.adjust-ticks span {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.adjust-ticks span:first-child {
+  text-align: left;
+}
+
+.adjust-ticks span:last-child {
+  text-align: right;
+}
+
+.adjust-ticks span.on {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.adjust-ticks.detail-ticks span {
+  font-family: -apple-system, PingFang SC, sans-serif;
+  font-size: 8px;
+}
+
+.adjust-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.adjust-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.sheet.sheet-adjust .sheet-body {
+  padding-bottom: 14px;
 }
 
 .sheet-section + .sheet-section {
@@ -1021,12 +1146,18 @@ button:active {
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
 }
 
+.iron-preview-bg {
+  z-index: 0;
+}
+
 .iron-preview-texture {
+  z-index: 2;
   pointer-events: none;
 }
 

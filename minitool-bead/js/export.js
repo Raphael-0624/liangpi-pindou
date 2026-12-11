@@ -224,11 +224,23 @@
     canvas.width = canvasWidth;
     canvas.height = canvasHeight;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#F5F4EF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#FFFFFF';
+    B.visual.drawBlurredCover(ctx, state.sourceImage, canvas.width, canvas.height, {
+      scale: 2,
+      blur: Math.max(32, Math.round(Math.min(canvas.width, canvas.height) * 0.018)),
+      brightness: 0.76,
+      saturation: 0.9,
+      darkness: 0.26,
+      fallback: '#17181b'
+    });
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.42)';
+    ctx.shadowBlur = 54;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 28;
+    ctx.fillStyle = 'rgba(255,255,255,.94)';
     roundRect(ctx, 34, 34, canvas.width - 68, canvas.height - 68, 34);
     ctx.fill();
+    ctx.restore();
 
     ctx.fillStyle = '#17181A';
     ctx.font = '700 58px -apple-system, PingFang SC, sans-serif';
@@ -238,10 +250,15 @@
     const total = usage.reduce(function (sum, item) { return sum + item.count; }, 0);
     ctx.fillStyle = '#555650';
     ctx.font = '700 32px Menlo, Consolas, monospace';
-    const cmW = state.w * state.palette.cellMm / 10;
-    const cmH = state.h * state.palette.cellMm / 10;
+    const miniW = state.w * 2.6 / 10;
+    const miniH = state.h * 2.6 / 10;
+    const standardW = state.w * 5 / 10;
+    const standardH = state.h * 5 / 10;
     ctx.fillText(state.w + ' × ' + state.h + ' 格  ·  ' + usage.length + ' 色  ·  ' +
-      total + ' 颗  ·  约 ' + cmW.toFixed(1) + ' × ' + cmH.toFixed(1) + ' cm', edge, 146);
+      total + ' 颗', edge, 146);
+    ctx.font = '700 28px Menlo, Consolas, monospace';
+    ctx.fillText('迷你豆 ' + miniW.toFixed(1) + ' × ' + miniH.toFixed(1) +
+      ' cm  ·  标准豆 ' + standardW.toFixed(1) + ' × ' + standardH.toFixed(1) + ' cm', edge, 190);
 
     ctx.drawImage(grid, Math.round((canvas.width - grid.width) / 2), edge + headerHeight);
 
@@ -271,7 +288,7 @@
     });
 
     drawAuthor(ctx, state, canvas.width - edge, 58);
-    return canvas.toDataURL('image/png');
+    return canvas.toDataURL('image/jpeg', 0.92);
   }
 
   function longImage(state) {

@@ -3,8 +3,10 @@
   'use strict';
   const B = window.Bead;
   const $ = function (id) { return document.getElementById(id); };
-  const BOARD_SIZES = [32, 52, 64, 96, 144];
+  const BOARD_SIZES = [32, 52, 64, 78, 104, 144];
   const COLOR_COUNTS = [12, 20, 30, 40];
+  const DETAIL_LABELS = ['极简', '柔和', '自然', '标准', '清晰', '精细', '极致'];
+  const ADJUST_DEFAULTS = { detail: 3 };
   const DISPLAY_MODES = ['full', 'major', 'coords', 'plain'];
   const DISPLAY_ICONS = {
     full: './assets/icons/state-1.svg',
@@ -25,6 +27,13 @@
     beadMm: 2.6,
     colorCount: 30,
     denoise: true,
+    adjust: { detail: ADJUST_DEFAULTS.detail },
+    adjustApplied: { detail: ADJUST_DEFAULTS.detail },
+    adjustDirty: false,
+    adjustPending: false,
+    previewCells: null,
+    baseCells: null,
+    paletteIndexes: null,
     removeBg: false,
     backgroundFeedback: '',
     display: 'full',
@@ -198,6 +207,17 @@
       maxSourceSide: 960,
       maxColors: S.colorCount,
       topK: S.colorCount <= 20 ? 5 : 6,
+      // 格内高方差时用 2-means 主导色采样，避免面积平均把边缘糊成灰过渡。
+      detailSampling: 'auto',
+      detailStrength: 0.7,
+      // 根据原图聚类选择最多 N 个色卡色，避免先铺满再按面积删色。
+      adaptivePalette: true,
+      autoContrast: true,
+      // 自动对比度与饱和度作为固定画质基线，滑杆只对最终豆色做后处理。
+      autoContrastStrength: 0.65,
+      saturationBoost: 1.06,
+      postDetailLevel: S.adjust.detail,
+      sharpen: false,
       spatial: true,
       spatialIterations: S.width * S.height > 12000 ? 2 : S.width * S.height > 6000 ? 3 : 4,
       smoothness: 0.35,
@@ -223,6 +243,7 @@
     setBusy(true);
     setTimeout(function () {
       if (token !== S.pipeToken) return;
+      let adjustAtBuild = null;
       const succeed = function (result) {
         if (token !== S.pipeToken) return;
         const backgroundRemoved = !!(
@@ -235,10 +256,13 @@
           setBusy(false);
           return;
         }
+        if (adjustAtBuild) S.adjustApplied = adjustAtBuild;
         S.cells = result.cells;
+        S.baseCells = result.baseCells || result.cells.slice();
         S.source = result.src || null;
         S.width = result.w;
         S.height = result.h;
+        S.paletteIndexes = result.paletteIndexes || null;
         S.diagnostics = result.diagnostics || null;
         S.selectedColor = -1;
         S.backgroundFeedback = '';
@@ -253,6 +277,9 @@
         syncRemoveBgButton();
         renderAll();
         buildColorList();
+        S.adjustPending = false;
+        if (S.adjustDirty) applyAdjustPreview();
+        else clearAdjustPreview(true);
         setBusy(false);
       };
       const fail = function () {
@@ -264,10 +291,15 @@
         } else {
           toast('生成失败，请换一张图片试试');
         }
+        S.adjustPending = false;
+        if (!S.adjustDirty) clearAdjustPreview(true);
         setBusy(false);
       };
       try {
         const options = rebuildOptions();
+        adjustAtBuild = {
+          detail: S.adjust.detail
+        };
         const pending = B.processImageAsync
           ? B.processImageAsync(S.img, options)
           : null;
@@ -295,7 +327,7 @@
     R.opts.solo = S.selectedColor;
     R.opts.board = { w: S.width, h: S.height, show: false };
     if (S.cells) {
-      R.setData(S.cells, S.width, S.height, scaledPalette());
+      R.setData(S.previewCells || S.cells, S.width, S.height, scaledPalette());
       R.resize();
       if (!preserveView) R.fit();
     }
@@ -313,7 +345,11 @@
       toast('请先生成图纸');
       return false;
     }
-    ironingPreview.setData(S.cells, S.width, S.height, scaledPalette());
+    if (S.adjustDirty || S.adjustPending) {
+      toast('正在生成调整后的图纸，请稍候');
+      return false;
+    }
+    ironingPreview.setData(S.cells, S.width, S.height, scaledPalette(), S.img);
     return ironingPreview.open();
   }
 
@@ -327,7 +363,7 @@
     button.disabled = true;
     button.textContent = '保存中…';
     try {
-      const exported = ironingPreview.exportPng();
+      const exported = ironingPreview.exportJpg();
       if (!exported || !exported.dataUrl) {
         toast('没有可保存的预览内容');
         return;
@@ -404,6 +440,9 @@
     if (!S.cells) return null;
     return {
       cells: S.cells.slice(),
+      baseCells: S.baseCells ? S.baseCells.slice() : null,
+      paletteIndexes: S.paletteIndexes ? S.paletteIndexes.slice() : null,
+      detail: S.adjust.detail,
       w: S.width,
       h: S.height,
       removeBg: !!S.removeBg,
@@ -415,12 +454,18 @@
     if (!snapshot || !snapshot.cells) return;
     const dimensionsChanged = S.width !== snapshot.w || S.height !== snapshot.h;
     S.cells = snapshot.cells.slice();
+    S.baseCells = snapshot.baseCells ? snapshot.baseCells.slice() : null;
+    S.paletteIndexes = snapshot.paletteIndexes || null;
+    if (typeof snapshot.detail === 'number') S.adjust.detail = snapshot.detail;
+    S.adjustApplied.detail = S.adjust.detail;
+    S.adjustDirty = false;
+    S.previewCells = null;
     S.width = snapshot.w;
     S.height = snapshot.h;
     S.removeBg = !!snapshot.removeBg;
     S.diagnostics = snapshot.diagnostics || null;
     syncRemoveBgButton();
-    updateSettingsSummary();
+    if (S.sheetType === 'adjust') renderAdjustSheet();
     renderAll(!dimensionsChanged);
     buildColorList();
   }
@@ -457,6 +502,9 @@
   function eraseCell(x, y) {
     if (x < 0 || y < 0 || x >= S.width || y >= S.height) return;
     S.cells[y * S.width + x] = -1;
+    if (S.baseCells && S.baseCells.length === S.cells.length) {
+      S.baseCells[y * S.width + x] = -1;
+    }
   }
 
   function lineCells(x0, y0, x1, y1, fn) {
@@ -495,9 +543,12 @@
     }
     pushHistory();
     S.cells = result.cells;
+    if (S.baseCells) {
+      const baseResult = B.autoCropSquare(S.baseCells, S.width, S.height);
+      S.baseCells = baseResult && baseResult.canCrop ? baseResult.cells : null;
+    }
     S.width = result.w;
     S.height = result.h;
-    updateSettingsSummary();
     renderAll(false);
     buildColorList();
     toast('已自动裁切');
@@ -507,63 +558,51 @@
     if (!S.cells) return;
     pushHistory();
     const next = S.cells.slice();
+    const nextBase = S.baseCells && S.baseCells.length === S.cells.length
+      ? S.baseCells.slice()
+      : null;
     for (let y = 0; y < S.height; y++) {
       for (let x = 0; x < S.width; x++) {
         next[y * S.width + (S.width - 1 - x)] = S.cells[y * S.width + x];
+        if (nextBase) {
+          nextBase[y * S.width + (S.width - 1 - x)] = S.baseCells[y * S.width + x];
+        }
       }
     }
     S.cells = next;
+    if (nextBase) S.baseCells = nextBase;
     renderAll(true);
     buildColorList();
     toast('已水平镜像');
   }
 
-  function applyOutline() {
-    if (!S.cells) return;
-    const pal = currentPalette();
-    let target = outlineWhiteIndex(pal);
-    if (target < 0) {
-      toast('当前色卡没有白色，无法描边');
-      return;
-    }
-    S.outlineColor = target;
-    $('outlineSwatch').style.background = pal.colors[target].hex;
-    const sheetSwatch = document.querySelector('.outline-choice-swatch');
-    if (sheetSwatch) sheetSwatch.style.background = pal.colors[target].hex;
-
-    let minX = S.width;
-    let minY = S.height;
+  function expandOutline(cells, width, height, target) {
+    let minX = width;
+    let minY = height;
     let maxX = -1;
     let maxY = -1;
-    for (let y = 0; y < S.height; y++) {
-      for (let x = 0; x < S.width; x++) {
-        if (S.cells[y * S.width + x] < 0) continue;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (cells[y * width + x] < 0) continue;
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x > maxX) maxX = x;
         if (y > maxY) maxY = y;
       }
     }
-    if (maxX < minX || maxY < minY) {
-      toast('没有可描边的内容');
-      return;
-    }
+    if (maxX < minX || maxY < minY) return null;
 
     const contentW = maxX - minX + 1;
     const contentH = maxY - minY + 1;
-    let nextW = S.width;
-    let nextH = S.height;
-    if (S.width === S.height) {
-      const side = Math.max(S.width, contentW + 2, contentH + 2);
+    let nextW = width;
+    let nextH = height;
+    if (width === height) {
+      const side = Math.max(width, contentW + 2, contentH + 2);
       nextW = side;
       nextH = side;
     } else {
-      nextW = Math.max(S.width, contentW + 2);
-      nextH = Math.max(S.height, contentH + 2);
-    }
-    if (nextW > 200 || nextH > 200) {
-      toast('豆板尺寸已达到上限，无法继续向外描边');
-      return;
+      nextW = Math.max(width, contentW + 2);
+      nextH = Math.max(height, contentH + 2);
     }
 
     const offsetX = Math.floor((nextW - contentW) / 2) - minX;
@@ -572,7 +611,7 @@
     base.fill(-1);
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
-        const value = S.cells[y * S.width + x];
+        const value = cells[y * width + x];
         if (value < 0) continue;
         base[(y + offsetY) * nextW + x + offsetX] = value;
       }
@@ -602,33 +641,55 @@
         }
       }
     }
-    if (!changed) {
+    return {
+      cells: next,
+      width: nextW,
+      height: nextH,
+      changed: changed
+    };
+  }
+
+  function applyOutline() {
+    if (!S.cells) return;
+    const pal = currentPalette();
+    const target = outlineWhiteIndex(pal);
+    if (target < 0) {
+      toast('当前色卡没有白色，无法描边');
+      return;
+    }
+    S.outlineColor = target;
+    $('outlineSwatch').style.background = pal.colors[target].hex;
+    const sheetSwatch = document.querySelector('.outline-choice-swatch');
+    if (sheetSwatch) sheetSwatch.style.background = pal.colors[target].hex;
+
+    const expanded = expandOutline(S.cells, S.width, S.height, target);
+    if (!expanded) {
+      toast('没有可描边的内容');
+      return;
+    }
+    if (expanded.width > 200 || expanded.height > 200) {
+      toast('豆板尺寸已达到上限，无法继续向外描边');
+      return;
+    }
+    if (!expanded.changed) {
       toast('没有空余像素，无法继续描边');
       return;
     }
+    const baseExpanded = S.baseCells && S.baseCells.length === S.cells.length
+      ? expandOutline(S.baseCells, S.width, S.height, target)
+      : null;
     pushHistory();
-    S.width = nextW;
-    S.height = nextH;
-    S.cells = next;
-    updateSettingsSummary();
+    S.width = expanded.width;
+    S.height = expanded.height;
+    S.cells = expanded.cells;
+    S.baseCells = baseExpanded &&
+      baseExpanded.width === expanded.width &&
+      baseExpanded.height === expanded.height
+      ? baseExpanded.cells
+      : null;
     renderAll(true);
     buildColorList();
     toast('已添加描边');
-  }
-
-  function setColorCount(count) {
-    S.colorCount = count;
-    const buttons = document.querySelectorAll('[data-color-count]');
-    for (let i = 0; i < buttons.length; i++) {
-      buttons[i].classList.toggle('on', Number(buttons[i].getAttribute('data-color-count')) === count);
-    }
-    updateSettingsSummary();
-    scheduleRebuild();
-  }
-
-  function updateSettingsSummary() {
-    $('settingColors').textContent = S.colorCount + '色';
-    $('settingSize').textContent = S.width + '×' + S.height;
   }
 
   function refreshView() {
@@ -644,25 +705,37 @@
     const sheet = $('sheet');
     const canvasCard = $('canvasCard');
     if (!sheet || !canvasCard) return;
-    if (sheet.classList.contains('sheet-full')) {
-      sheet.style.height = '';
-      return;
-    }
     const viewportHeight = window.visualViewport && window.visualViewport.height
       ? window.visualViewport.height
       : window.innerHeight;
     const bottomGap = parseFloat(window.getComputedStyle(sheet).bottom) || 0;
     const available = viewportHeight - bottomGap -
       canvasCard.getBoundingClientRect().bottom - 8;
+    if (sheet.classList.contains('sheet-info')) {
+      sheet.style.height = 'auto';
+      const naturalHeight = sheet.offsetHeight;
+      const limit = Math.max(140, Math.min(460, viewportHeight - bottomGap - 16));
+      sheet.style.height = Math.max(120, Math.min(naturalHeight, limit)) + 'px';
+      return;
+    }
+    if (sheet.classList.contains('sheet-adjust')) {
+      sheet.style.height = Math.max(150, Math.min(330, Math.floor(available))) + 'px';
+      return;
+    }
     sheet.style.height = Math.max(1, Math.min(300, Math.floor(available))) + 'px';
   }
 
   function openSheet(type) {
+    if (S.sheetType === 'adjust' && type !== 'adjust') {
+      if (S.adjustDirty) commitAdjust();
+      else if (!S.adjustPending) clearAdjustPreview();
+    }
     S.sheetType = type;
-    if (type === 'settings') renderSettingsSheet();
+    if (type === 'adjust') renderAdjustSheet();
     else if (type === 'outline') renderOutlineSheet();
     else if (type === 'info') renderInfoSheet();
-    $('sheet').classList.toggle('sheet-full', type === 'settings' || type === 'info');
+    $('sheet').classList.toggle('sheet-adjust', type === 'adjust');
+    $('sheet').classList.toggle('sheet-info', type === 'info');
     fitSheetToCanvas();
     $('sheet').classList.add('open');
     $('sheet').setAttribute('aria-hidden', 'false');
@@ -671,83 +744,185 @@
   }
 
   function closeSheet() {
+    if (S.sheetType === 'adjust') {
+      if (S.adjustDirty) commitAdjust();
+      else if (!S.adjustPending) clearAdjustPreview();
+    }
     S.sheetType = '';
+    $('sheet').classList.remove('sheet-adjust');
+    $('sheet').classList.remove('sheet-info');
     $('sheet').classList.remove('open');
     $('sheet').setAttribute('aria-hidden', 'true');
     document.body.classList.remove('drawer-open');
     refreshView();
   }
 
-  function cmFor(size) {
-    const cm = size * S.beadMm / 10;
-    return cm < 10 ? cm.toFixed(1) : cm.toFixed(0);
+  function adjustInputId(key) {
+    return 'adjust' + key.charAt(0).toUpperCase() + key.slice(1);
   }
 
-  function renderSettingsSheet() {
-    $('sheetTitle').textContent = '图纸设置';
-    let html = '<div class="sheet-section"><div class="sheet-section-title">颜色数量</div><div class="count-options">';
-    COLOR_COUNTS.forEach(function (count) {
-      html += '<button type="button" class="count-option' + (S.colorCount === count ? ' on' : '') +
-        '" data-color-count="' + count + '">' + count + '色</button>';
+  function updateAdjustControl(key) {
+    const id = adjustInputId(key);
+    const input = $(id);
+    let value;
+    let max;
+    let text = '';
+    if (key === 'detail') {
+      value = S.adjust.detail;
+      max = 6;
+      text = DETAIL_LABELS[value];
+    } else if (key === 'color') {
+      const index = Math.max(0, COLOR_COUNTS.indexOf(S.colorCount));
+      value = index;
+      max = COLOR_COUNTS.length - 1;
+      text = COLOR_COUNTS[index] + ' 色';
+    } else {
+      let index = BOARD_SIZES.indexOf(S.width);
+      if (index < 0) index = 1;
+      value = index;
+      max = BOARD_SIZES.length - 1;
+      text = S.width + ' × ' + S.height;
+    }
+    if (input) {
+      input.value = value;
+      const percent = max ? value / max * 100 : 0;
+      input.style.setProperty('--fill', percent + '%');
+      input.setAttribute('aria-valuetext', text);
+    }
+    const label = $(id + 'Value');
+    if (label) label.textContent = text;
+    const tickRoot = $(id + 'Ticks');
+    if (tickRoot) {
+      const items = tickRoot.querySelectorAll('[data-tick]');
+      for (let i = 0; i < items.length; i++) {
+        items[i].classList.toggle('on', Number(items[i].getAttribute('data-tick')) === value);
+      }
+    }
+  }
+
+  function applyAdjustPreview() {
+    if (!S.baseCells || S.baseCells.length !== S.width * S.height || !R) return;
+    const adjusted = B.engine.applyFinalAdjustments(
+      S.baseCells,
+      scaledPalette(),
+      S.width,
+      S.height,
+      S.adjust.detail,
+      S.paletteIndexes
+    );
+    S.previewCells = adjusted === S.baseCells ? S.baseCells.slice() : adjusted;
+    R.setData(S.previewCells, S.width, S.height, scaledPalette());
+    requestDraw();
+  }
+
+  function clearAdjustPreview(redraw) {
+    if (S.adjustDirty) return;
+    S.previewCells = null;
+    if (redraw !== false && S.cells && R) {
+      R.setData(S.cells, S.width, S.height, scaledPalette());
+      requestDraw();
+    }
+  }
+
+  function commitAdjust() {
+    if (!S.adjustDirty) return;
+    S.adjustDirty = false;
+    if (S.adjustPending || S.busy) {
+      S.adjustPending = true;
+      scheduleRebuild();
+      return;
+    }
+    if (S.previewCells) {
+      S.cells = S.previewCells;
+      S.previewCells = null;
+    }
+    S.adjustApplied.detail = S.adjust.detail;
+    renderAll(true);
+    buildColorList();
+  }
+
+  function adjustTicks(id, values, current, detail) {
+    let html = '<div class="adjust-ticks' + (detail ? ' detail-ticks' : '') + '" id="' + id + 'Ticks">';
+    values.forEach(function (value, index) {
+      html += '<span data-tick="' + index + '"' + (index === current ? ' class="on"' : '') + '>' +
+        value + '</span>';
     });
-    html += '</div></div><div class="sheet-section"><div class="sheet-section-title">豆型与尺寸</div>';
-    html += '<div class="bead-type-switch">' +
-      '<button type="button" data-bead-mm="5" class="' + (S.beadMm === 5 ? 'on' : '') + '">5mm 标准豆</button>' +
-      '<button type="button" data-bead-mm="2.6" class="' + (S.beadMm === 2.6 ? 'on' : '') + '">2.6mm 迷你豆</button>' +
-      '</div><div class="size-options">';
-    BOARD_SIZES.forEach(function (size) {
-      html += '<button type="button" class="size-option' + (S.width === size && S.height === size ? ' on' : '') +
-        '" data-board-size="' + size + '"><span class="radio"></span><span><b>' +
-        size + '×' + size + '</b><span>约 ' + cmFor(size) + '×' + cmFor(size) + ' cm</span></span></button>';
-    });
-    html += '</div><div class="custom-size"><label>自定义</label>' +
-      '<input id="customSize" type="number" min="8" max="200" inputmode="numeric" value="' +
-      S.width + '"><span>×</span><span>' + S.height + '</span>' +
-      '<button type="button" id="applyCustomSize">应用</button></div></div>';
+    return html + '</div>';
+  }
+
+  function renderAdjustSheet() {
+    const colorIndex = Math.max(0, COLOR_COUNTS.indexOf(S.colorCount));
+    let sizeIndex = BOARD_SIZES.indexOf(S.width);
+    if (sizeIndex < 0) sizeIndex = 1;
+    $('sheetTitle').textContent = '图像调整';
+    let html = '<div class="adjust-row"><div class="adjust-label"><span>细节</span>' +
+      '<b id="adjustDetailValue">' + DETAIL_LABELS[S.adjust.detail] + '</b></div>' +
+      '<input class="adjust-range" id="adjustDetail" type="range" min="0" max="6" step="1" value="' +
+      S.adjust.detail + '" aria-label="细节">' +
+      adjustTicks('adjustDetail', DETAIL_LABELS, S.adjust.detail, true) + '</div>';
+    html += '<div class="adjust-row"><div class="adjust-label"><span>颜色</span>' +
+      '<b id="adjustColorValue">' + COLOR_COUNTS[colorIndex] + ' 色</b></div>' +
+      '<input class="adjust-range" id="adjustColor" type="range" min="0" max="' +
+      (COLOR_COUNTS.length - 1) + '" step="1" value="' + colorIndex + '" aria-label="颜色数量">' +
+      adjustTicks('adjustColor', COLOR_COUNTS, colorIndex, false) + '</div>';
+    html += '<div class="adjust-row"><div class="adjust-label"><span>尺寸</span>' +
+      '<b id="adjustSizeValue">' + S.width + ' × ' + S.height + '</b></div>' +
+      '<input class="adjust-range" id="adjustSize" type="range" min="0" max="' +
+      (BOARD_SIZES.length - 1) + '" step="1" value="' + sizeIndex + '" aria-label="尺寸">' +
+      adjustTicks('adjustSize', BOARD_SIZES, sizeIndex, false) + '</div>';
+    html += '<div class="adjust-foot"><span class="adjust-hint">细节拖动即时预览，颜色和尺寸松手后生成</span>' +
+      '<button type="button" class="adjust-reset" id="adjustReset">恢复默认</button></div>';
     $('sheetBody').innerHTML = html;
-    const countOptions = $('sheetBody').querySelectorAll('[data-color-count]');
-    for (let i = 0; i < countOptions.length; i++) {
-      countOptions[i].addEventListener('click', function () {
-        setColorCount(Number(this.getAttribute('data-color-count')));
-        const options = $('sheetBody').querySelectorAll('[data-color-count]');
-        for (let j = 0; j < options.length; j++) {
-          options[j].classList.toggle('on',
-            Number(options[j].getAttribute('data-color-count')) === S.colorCount);
-        }
-      });
-    }
-    const types = $('sheetBody').querySelectorAll('[data-bead-mm]');
-    for (let i = 0; i < types.length; i++) {
-      types[i].addEventListener('click', function () {
-        const beadMm = Number(this.getAttribute('data-bead-mm'));
-        if (beadMm === S.beadMm) return;
-        S.beadMm = beadMm;
-        S.paletteId = beadMm === 2.6 ? 'mardMini' : 'mardStandard';
-        S.palette = currentPalette();
-        const white = outlineWhiteIndex(S.palette);
-        S.outlineColor = white >= 0 ? white : 0;
-        $('outlineSwatch').style.background = S.palette.colors[S.outlineColor].hex;
-        renderSettingsSheet();
-        scheduleRebuild();
-      });
-    }
-    const options = $('sheetBody').querySelectorAll('[data-board-size]');
-    for (let i = 0; i < options.length; i++) {
-      options[i].addEventListener('click', function () {
-        const size = Number(this.getAttribute('data-board-size'));
-        S.width = size;
-        S.height = size;
-        updateSettingsSummary();
-        renderSettingsSheet();
-        scheduleRebuild();
-      });
-    }
-    $('applyCustomSize').addEventListener('click', function () {
-      const value = Math.max(8, Math.min(200, Number($('customSize').value) || 52));
-      S.width = value;
-      S.height = value;
-      updateSettingsSummary();
-      renderSettingsSheet();
+    updateAdjustControl('detail');
+    updateAdjustControl('color');
+    updateAdjustControl('size');
+    const detailInput = $('adjustDetail');
+    detailInput.addEventListener('input', function () {
+      S.adjust.detail = Number(this.value);
+      updateAdjustControl('detail');
+      applyAdjustPreview();
+      S.adjustDirty = true;
+    });
+    detailInput.addEventListener('change', commitAdjust);
+    detailInput.addEventListener('pointerup', commitAdjust);
+    detailInput.addEventListener('pointercancel', commitAdjust);
+    detailInput.addEventListener('touchend', commitAdjust);
+    const colorInput = $('adjustColor');
+    colorInput.addEventListener('input', function () {
+      const index = Number(this.value);
+      S.colorCount = COLOR_COUNTS[index];
+      updateAdjustControl('color');
+      S.adjustDirty = false;
+      S.previewCells = null;
+      S.adjustPending = true;
+      scheduleRebuild();
+    });
+    const sizeInput = $('adjustSize');
+    sizeInput.addEventListener('input', function () {
+      const index = Number(this.value);
+      S.width = BOARD_SIZES[index];
+      S.height = BOARD_SIZES[index];
+      updateAdjustControl('size');
+      S.adjustDirty = false;
+      S.previewCells = null;
+      S.adjustPending = true;
+      scheduleRebuild();
+    });
+    $('adjustReset').addEventListener('click', function () {
+      if (S.adjust.detail === ADJUST_DEFAULTS.detail &&
+          S.colorCount === 30 && S.width === 52 && S.height === 52) {
+        return;
+      }
+      S.adjust.detail = ADJUST_DEFAULTS.detail;
+      S.colorCount = 30;
+      S.width = 52;
+      S.height = 52;
+      updateAdjustControl('detail');
+      updateAdjustControl('color');
+      updateAdjustControl('size');
+      S.adjustDirty = false;
+      S.previewCells = null;
+      S.adjustPending = true;
       scheduleRebuild();
     });
   }
@@ -776,16 +951,18 @@
     const usage = colorUsage();
     const used = usage.reduce(function (sum, item) { return sum + item.count; }, 0);
     const total = S.width * S.height;
-    const cmW = S.width * S.beadMm / 10;
-    const cmH = S.height * S.beadMm / 10;
+    const miniW = S.width * 2.6 / 10;
+    const miniH = S.height * 2.6 / 10;
+    const standardW = S.width * 5 / 10;
+    const standardH = S.height * 5 / 10;
     let html = '<div class="info-grid">';
     html += '<div class="info-stat"><span>豆板尺寸</span><b>' + S.width + '×' + S.height + '</b></div>';
-    html += '<div class="info-stat"><span>预估实际尺寸</span><b>' + cmW.toFixed(1) + '×' + cmH.toFixed(1) + ' cm</b></div>';
+    html += '<div class="info-stat"><span>迷你豆 2.6mm</span><b>' + miniW.toFixed(1) + '×' + miniH.toFixed(1) + ' cm</b></div>';
+    html += '<div class="info-stat"><span>标准豆 5mm</span><b>' + standardW.toFixed(1) + '×' + standardH.toFixed(1) + ' cm</b></div>';
     html += '<div class="info-stat"><span>已用豆豆数</span><b>' + used + ' 颗</b></div>';
     html += '<div class="info-stat"><span>使用颜色</span><b>' + usage.length + ' 色</b></div>';
-    html += '<div class="info-stat"><span>豆型</span><b>' + S.beadMm + ' mm</b></div>';
     html += '<div class="info-stat"><span>空余格数</span><b>' + Math.max(0, total - used) + '</b></div>';
-    html += '</div><p class="sheet-note" style="margin-top:12px">实际尺寸按单颗豆直径估算，成品会受排版间距和熨烫程度影响。</p>';
+    html += '</div><p class="sheet-note" style="margin-top:12px">迷你豆按 2.6mm、标准豆按 5mm 估算，成品会受排版间距和熨烫程度影响。</p>';
     $('sheetBody').innerHTML = html;
   }
 
@@ -941,6 +1118,10 @@
       toast('先上传一张图片');
       return;
     }
+    if (S.adjustDirty || S.adjustPending) {
+      toast('正在生成调整后的图纸，请稍候');
+      return;
+    }
     setBusy(true, '正在生成图片…');
     await new Promise(function (resolve) { setTimeout(resolve, 40); });
     try {
@@ -950,6 +1131,7 @@
         h: S.height,
         palette: scaledPalette(),
         name: '凉皮拼豆',
+        sourceImage: S.img,
         authorAvatar: S.authorAvatar && S.authorAvatar.complete ? S.authorAvatar : null,
         board: { w: S.width, h: S.height, show: false }
       }, S.display);
@@ -1002,6 +1184,10 @@
       if (this.files && this.files[0]) loadFile(this.files[0]);
     });
     $('btnSave').addEventListener('click', saveToAlbum);
+    tapAction($('btnAdjust'), function () {
+      if (!S.img) return;
+      openSheet('adjust');
+    });
     $('btnPreview').addEventListener('click', openIroningPreview);
     $('ironPreviewClose').addEventListener('click', function () {
       if (ironingPreview) ironingPreview.close();
@@ -1029,7 +1215,6 @@
         setTool(this.getAttribute('data-tool'));
       });
     }
-    tapAction($('btnSettings'), function () { openSheet('settings'); });
     $('sheetClose').addEventListener('click', closeSheet);
     $('btnAuthor').addEventListener('click', openAuthorCard);
     tapAction($('btnBrandAuthor'), openAuthorCard);
@@ -1062,6 +1247,7 @@
       ironingPreview = new B.IroningPreview({
         root: $('ironPreviewModal'),
         stage: $('ironPreviewStage'),
+        bgCanvas: $('ironPreviewBg'),
         baseCanvas: $('ironPreviewBase'),
         textureCanvas: $('ironPreviewTexture'),
         nameEl: $('ironPresetName'),
@@ -1072,7 +1258,7 @@
         return ironingPreview ? ironingPreview.setPreset(presetId) : false;
       };
       B.exportIroningPreview = function () {
-        return ironingPreview ? ironingPreview.exportPng() : null;
+        return ironingPreview ? ironingPreview.exportJpg() : null;
       };
       B.saveIroningPreview = saveIroningPreview;
       B.toggleIroningPreview = function (force) {
@@ -1091,7 +1277,6 @@
     $('displayIcon').setAttribute('src', DISPLAY_ICONS[S.display]);
     syncRemoveBgButton();
     updateAutoCropButton();
-    updateSettingsSummary();
     const white = outlineWhiteIndex(currentPalette());
     S.outlineColor = white >= 0 ? white : 0;
     $('outlineSwatch').style.background = currentPalette().colors[S.outlineColor].hex;

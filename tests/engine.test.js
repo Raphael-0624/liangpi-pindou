@@ -285,4 +285,227 @@ assert.equal(samples.coverage[0], 1);
 assert.equal(samples.coverage[1], 1);
 assert.ok(samples.linearRgb[0] < samples.linearRgb[3], 'linear-light area sampling must blend progressively');
 
+/* Detail-preserving sampling: high-frequency black/white detail must not
+ * collapse into the palette's mid-gray through linear area averaging.
+ */
+const detailPalette = {
+  colors: [
+    { code: 'W', hex: '#FFFFFF' },
+    { code: 'K', hex: '#000000' },
+    { code: 'G', hex: '#808080' },
+    { code: 'R', hex: '#FF0000' },
+    { code: 'B', hex: '#0000FF' },
+  ],
+};
+const detailOptions = {
+  w: 24,
+  h: 24,
+  palette: detailPalette,
+  maxColors: 5,
+  topK: 5,
+  spatial: false,
+  denoise: false,
+  bgMode: 'none',
+  cropToSubject: false,
+  fitMode: 'contain',
+  autoContrast: false,
+  adaptivePalette: false,
+};
+
+const stripes = image(240, 240, (x) => (
+  ((x >> 1) & 1) ? [245, 245, 245, 255] : [15, 15, 15, 255]
+));
+const stripeResult = Bead.engine.generateFromRgba(stripes, detailOptions);
+const stripeCounts = [0, 0, 0, 0, 0];
+for (const label of stripeResult.cells) if (label >= 0) stripeCounts[label]++;
+assert.ok(stripeResult.diagnostics.detailCells > 0);
+assert.equal(stripeCounts[2], 0, 'high-frequency detail must not average down to mid-gray');
+assert.ok(stripeCounts[0] > 0 && stripeCounts[1] > 0, 'both high-contrast sides must survive');
+
+const thinLine = image(240, 240, (x) => (
+  x >= 118 && x <= 121 ? [15, 15, 15, 255] : [245, 245, 245, 255]
+));
+const lineResult = Bead.engine.generateFromRgba(thinLine, detailOptions);
+const lineCounts = [0, 0, 0, 0, 0];
+for (const label of lineResult.cells) if (label >= 0) lineCounts[label]++;
+assert.ok(lineCounts[1] >= 20, 'a thin dark line must survive downsampling');
+assert.equal(lineCounts[2], 0, 'thin dark lines must not become gray');
+
+const mard = Bead.getPalette('mardMini');
+const smoothGradient = image(240, 240, (x) => {
+  const t = x / 239;
+  return [
+    Math.round(20 + t * 210),
+    Math.round(30 + t * 210),
+    Math.round(50 + t * 200),
+    255,
+  ];
+});
+const adaptive = Bead.engine.generateFromRgba(smoothGradient, {
+  w: 24,
+  h: 24,
+  palette: mard,
+  maxColors: 12,
+  topK: 6,
+  spatial: true,
+  bgMode: 'none',
+  cropToSubject: false,
+  fitMode: 'contain',
+});
+assert.ok(adaptive.diagnostics.adaptiveColors <= 12);
+assert.ok(adaptive.diagnostics.usedColors <= 12);
+assert.ok(adaptive.diagnostics.usedColors >= 4);
+assert.equal(adaptive.diagnostics.budgetCells, 0, 'adaptive palette selection should avoid post-hoc merging');
+
+const grayPalette = {
+  colors: Array.from({ length: 16 }, (_, i) => ({
+    code: 'G' + i,
+    hex: '#' + [i * 17, i * 17, i * 17].map((value) => (
+      value.toString(16).padStart(2, '0')
+    )).join(''),
+  })),
+};
+const lowContrast = image(240, 240, (x) => {
+  const value = Math.round(100 + (x / 239) * 50);
+  return [value, value, value, 255];
+});
+const lowContrastOptions = {
+  w: 24,
+  h: 24,
+  palette: grayPalette,
+  maxColors: 16,
+  topK: 5,
+  spatial: false,
+  denoise: false,
+  bgMode: 'none',
+  cropToSubject: false,
+  fitMode: 'contain',
+  adaptivePalette: false,
+};
+const contrastOff = Bead.engine.generateFromRgba(lowContrast, Object.assign({}, lowContrastOptions, {
+  autoContrast: false,
+}));
+const contrastOn = Bead.engine.generateFromRgba(lowContrast, Object.assign({}, lowContrastOptions, {
+  autoContrast: true,
+}));
+function grayRange(result) {
+  const used = new Set(Array.from(result.cells).filter((label) => label >= 0));
+  let low = 255;
+  let high = 0;
+  used.forEach((label) => {
+    low = Math.min(low, label * 17);
+    high = Math.max(high, label * 17);
+  });
+  return high - low;
+}
+assert.ok(
+  grayRange(contrastOn) > grayRange(contrastOff) + 20,
+  'auto contrast must expand a low-contrast source'
+);
+assert.equal(contrastOn.diagnostics.autoContrast, true);
+
+const saturationPalette = {
+  colors: [
+    { code: 'M', hex: '#C08080' },
+    { code: 'V', hex: '#FF4040' },
+  ],
+};
+const mutedRed = image(40, 40, () => [200, 100, 100, 255]);
+function saturationLabel(boost) {
+  const result = Bead.engine.generateFromRgba(mutedRed, {
+    w: 20,
+    h: 20,
+    palette: saturationPalette,
+    maxColors: 2,
+    topK: 2,
+    spatial: false,
+    denoise: false,
+    bgMode: 'none',
+    cropToSubject: false,
+    fitMode: 'contain',
+    adaptivePalette: false,
+    detailSampling: 'average',
+    autoContrast: true,
+    autoContrastStrength: 0,
+    saturationBoost: boost,
+  });
+  return saturationPalette.colors[result.cells[0]].code;
+}
+assert.equal(saturationLabel(0.8), 'M', 'low saturation should keep a muted bead');
+assert.equal(saturationLabel(1.3), 'V', 'high saturation should pick a vivid bead');
+
+const tonePalette = {
+  colors: [
+    { code: 'R', hex: '#C04040' },
+    { code: 'G', hex: '#40A050' },
+    { code: 'B', hex: '#4050C0' },
+    { code: 'K', hex: '#303030' },
+    { code: 'W', hex: '#E8E8E8' },
+  ],
+};
+const toneCells = new Int16Array([0, 1, 2, 3, 4, -1]);
+const toneNeutral = Bead.engine.adjustCellsTone(toneCells, tonePalette, 0, 0);
+assert.deepEqual(Array.from(toneNeutral), Array.from(toneCells));
+const toneDesaturated = Bead.engine.adjustCellsTone(toneCells, tonePalette, 0, -100);
+assert.equal(toneDesaturated[0], 3, 'desaturated red should fall back to a dark neutral bead');
+assert.equal(toneDesaturated[3], 3, 'neutral bead must stay neutral');
+assert.equal(toneDesaturated[4], 4, 'light neutral bead must stay light');
+assert.notDeepEqual(Array.from(toneDesaturated), Array.from(toneCells));
+assert.ok(
+  Array.from(toneDesaturated).every((value) => value < tonePalette.colors.length),
+  'tone adjustment must keep valid palette indexes'
+);
+const tonePostContrast = Bead.engine.generateFromRgba(
+  lowContrast,
+  Object.assign({}, lowContrastOptions, { postContrast: 80 })
+);
+assert.equal(tonePostContrast.diagnostics.postContrast, 80);
+assert.equal(tonePostContrast.diagnostics.postSaturation, 0);
+assert.ok(
+  tonePostContrast.diagnostics.toneAdjustedCells > 0,
+  'post contrast must change final bead colors'
+);
+
+const detailCells = new Int16Array(25);
+for (let i = 0; i < detailCells.length; i++) detailCells[i] = i % 2 ? 15 : 0;
+const detailPaletteIndexes = grayPalette.colors.map((_, index) => index);
+const softenedCells = Bead.engine.applyFinalAdjustments(
+  detailCells, grayPalette, 5, 5, 0, detailPaletteIndexes
+);
+const sharpenedCells = Bead.engine.applyFinalAdjustments(
+  detailCells, grayPalette, 5, 5, 6, detailPaletteIndexes
+);
+assert.notDeepEqual(
+  Array.from(softenedCells),
+  Array.from(detailCells),
+  'low detail must soften hard cell edges'
+);
+assert.notDeepEqual(
+  Array.from(sharpenedCells),
+  Array.from(softenedCells),
+  'high detail must differ from low detail'
+);
+assert.ok(
+  Array.from(softenedCells).every((value) => value >= 0 && value < grayPalette.colors.length),
+  'detail adjustment must keep valid palette indexes'
+);
+const detailBuild = Bead.engine.generateFromRgba(
+  stripes,
+  Object.assign({}, detailOptions, { postDetailLevel: 6 })
+);
+assert.equal(detailBuild.diagnostics.postDetailLevel, 6);
+assert.ok(detailBuild.baseCells instanceof Int16Array);
+assert.equal(detailBuild.baseCells.length, detailBuild.cells.length);
+
+const detailOff = Bead.engine.generateFromRgba(stripes, Object.assign({}, detailOptions, {
+  detailStrength: 0,
+}));
+const detailOn = Bead.engine.generateFromRgba(stripes, Object.assign({}, detailOptions, {
+  detailStrength: 1,
+}));
+assert.equal(detailOff.diagnostics.detailCells, 0, 'detail strength 0 must use average sampling');
+assert.ok(detailOn.diagnostics.detailCells > 0, 'detail strength 1 must preserve high-frequency detail');
+assert.equal(detailOff.diagnostics.detailStrength, 0);
+assert.equal(detailOn.diagnostics.detailStrength, 1);
+
 console.log('engine tests: ok');

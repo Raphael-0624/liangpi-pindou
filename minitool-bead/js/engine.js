@@ -681,7 +681,279 @@
     return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
   }
 
-  function areaResample(img, mask, width, height) {
+  function histogramPercentile(hist, total, fraction) {
+    if (total <= 0) return 0;
+    const target = total * fraction;
+    let seen = 0;
+    for (let i = 0; i < hist.length; i++) {
+      seen += hist[i];
+      if (seen >= target) return i;
+    }
+    return hist.length - 1;
+  }
+
+  function autoLevelImage(img, mask, strength, saturationBoost) {
+    const chroma = Number.isFinite(saturationBoost) ? clamp(saturationBoost, 0.5, 1.8) : 1.06;
+    const applyLevels = strength > 0;
+    if (!applyLevels && Math.abs(chroma - 1) < 0.001) return img;
+    const data = img.data;
+    const count = img.width * img.height;
+    let low = 0;
+    let high = 255;
+    let gain = 1;
+    let blend = 0;
+    if (applyLevels) {
+      const hist = new Uint32Array(256);
+      let total = 0;
+      for (let pixel = 0; pixel < count; pixel++) {
+        if (mask.coverage[pixel] < 0.35) continue;
+        const offset = pixel * 4;
+        if (data[offset + 3] < 8) continue;
+        const luma = Math.round(0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2]);
+        hist[luma]++;
+        total++;
+      }
+      if (total >= 16) {
+        low = histogramPercentile(hist, total, 0.02);
+        high = histogramPercentile(hist, total, 0.98);
+        if (high - low >= 24) {
+          gain = Math.min(2.4, 247 / Math.max(1, high - low));
+          if (gain <= 1.04) gain = 1;
+        }
+      }
+      blend = clamp(strength, 0, 1);
+    }
+    if (blend <= 0 && gain <= 1 && Math.abs(chroma - 1) < 0.001) return img;
+    const saturationBlend = applyLevels ? blend : 1;
+    const saturation = 1 + (chroma - 1) * saturationBlend;
+    const output = new Uint8ClampedArray(data.length);
+    for (let pixel = 0; pixel < count; pixel++) {
+      const offset = pixel * 4;
+      const alpha = data[offset + 3];
+      output[offset + 3] = alpha;
+      if (alpha < 8 || mask.coverage[pixel] < 0.02) {
+        output[offset] = data[offset];
+        output[offset + 1] = data[offset + 1];
+        output[offset + 2] = data[offset + 2];
+        continue;
+      }
+      const r = data[offset];
+      const g = data[offset + 1];
+      const b = data[offset + 2];
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const targetLuma = gain > 1 ? clamp((luma - low) * gain + 4, 0, 255) : luma;
+      const leveledLuma = luma + (targetLuma - luma) * blend;
+      output[offset] = leveledLuma + (r - luma) * saturation;
+      output[offset + 1] = leveledLuma + (g - luma) * saturation;
+      output[offset + 2] = leveledLuma + (b - luma) * saturation;
+    }
+    return { width: img.width, height: img.height, data: output };
+  }
+
+  function sharpenImage(img, mask, amount) {
+    if (!(amount > 0)) return img;
+    const width = img.width;
+    const height = img.height;
+    const data = img.data;
+    const count = width * height;
+    const blurred = new Float32Array(count * 3);
+    const kernel = [1, 2, 1, 2, 4, 2, 1, 2, 1];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let weightSum = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          const yy = clamp(y + ky, 0, height - 1);
+          for (let kx = -1; kx <= 1; kx++) {
+            const xx = clamp(x + kx, 0, width - 1);
+            const sourcePixel = yy * width + xx;
+            if (mask.coverage[sourcePixel] <= 0) continue;
+            const weight = kernel[(ky + 1) * 3 + kx + 1];
+            const offset = sourcePixel * 4;
+            sumR += SRGB_TO_LINEAR[data[offset]] * weight;
+            sumG += SRGB_TO_LINEAR[data[offset + 1]] * weight;
+            sumB += SRGB_TO_LINEAR[data[offset + 2]] * weight;
+            weightSum += weight;
+          }
+        }
+        const target = (y * width + x) * 3;
+        if (weightSum > 0) {
+          blurred[target] = sumR / weightSum;
+          blurred[target + 1] = sumG / weightSum;
+          blurred[target + 2] = sumB / weightSum;
+        }
+      }
+    }
+    const output = new Uint8ClampedArray(data.length);
+    for (let pixel = 0; pixel < count; pixel++) {
+      const offset = pixel * 4;
+      const alpha = data[offset + 3];
+      output[offset + 3] = alpha;
+      if (alpha < 8 || mask.coverage[pixel] <= 0) {
+        output[offset] = data[offset];
+        output[offset + 1] = data[offset + 1];
+        output[offset + 2] = data[offset + 2];
+        continue;
+      }
+      const rgb = pixel * 3;
+      const r = SRGB_TO_LINEAR[data[offset]];
+      const g = SRGB_TO_LINEAR[data[offset + 1]];
+      const b = SRGB_TO_LINEAR[data[offset + 2]];
+      output[offset] = linearToSrgb(r + amount * (r - blurred[rgb]));
+      output[offset + 1] = linearToSrgb(g + amount * (g - blurred[rgb + 1]));
+      output[offset + 2] = linearToSrgb(b + amount * (b - blurred[rgb + 2]));
+    }
+    return { width: width, height: height, data: output };
+  }
+
+  function sampleCellDetail(img, mask, sx, ex, sy, ey, meanSrgb, mode, detailStrength) {
+    detailStrength = Number.isFinite(detailStrength) ? clamp(detailStrength, 0, 1) : 0.7;
+    const xStart = Math.max(0, Math.floor(sx));
+    const xEnd = Math.min(img.width - 1, Math.ceil(ex) - 1);
+    const yStart = Math.max(0, Math.floor(sy));
+    const yEnd = Math.min(img.height - 1, Math.ceil(ey) - 1);
+    const pixelCount = Math.max(1, (xEnd - xStart + 1) * (yEnd - yStart + 1));
+    const stride = Math.max(1, Math.ceil(Math.sqrt(pixelCount / 100)));
+    let totalWeight = 0;
+    let farthestDistance = -1;
+    let farthest = null;
+    for (let y = yStart; y <= yEnd; y += stride) {
+      const overlapY = rectangleOverlap(y, y + 1, sy, ey);
+      for (let x = xStart; x <= xEnd; x += stride) {
+        const weight = rectangleOverlap(x, x + 1, sx, ex) * overlapY * mask.coverage[y * img.width + x];
+        if (weight <= 0) continue;
+        const offset = (y * img.width + x) * 4;
+        const r = img.data[offset];
+        const g = img.data[offset + 1];
+        const b = img.data[offset + 2];
+        totalWeight += weight;
+        const dr = r - meanSrgb[0];
+        const dg = g - meanSrgb[1];
+        const db = b - meanSrgb[2];
+        const distance = dr * dr + dg * dg + db * db;
+        if (distance > farthestDistance) {
+          farthestDistance = distance;
+          farthest = [r, g, b];
+        }
+      }
+    }
+    if (totalWeight <= 0 || !farthest || farthestDistance < 196) return null;
+
+    let c1 = [meanSrgb[0], meanSrgb[1], meanSrgb[2]];
+    let c2 = farthest;
+    let w1 = 0;
+    let w2 = 0;
+    let lr1 = 0;
+    let lg1 = 0;
+    let lb1 = 0;
+    let lr2 = 0;
+    let lg2 = 0;
+    let lb2 = 0;
+    let sr1 = 0;
+    let sg1 = 0;
+    let sb1 = 0;
+    let sr2 = 0;
+    let sg2 = 0;
+    let sb2 = 0;
+    for (let iteration = 0; iteration < 3; iteration++) {
+      w1 = w2 = 0;
+      lr1 = lg1 = lb1 = lr2 = lg2 = lb2 = 0;
+      sr1 = sg1 = sb1 = sr2 = sg2 = sb2 = 0;
+      for (let y = yStart; y <= yEnd; y += stride) {
+        const overlapY = rectangleOverlap(y, y + 1, sy, ey);
+        for (let x = xStart; x <= xEnd; x += stride) {
+          const weight = rectangleOverlap(x, x + 1, sx, ex) * overlapY * mask.coverage[y * img.width + x];
+          if (weight <= 0) continue;
+          const offset = (y * img.width + x) * 4;
+          const r = img.data[offset];
+          const g = img.data[offset + 1];
+          const b = img.data[offset + 2];
+          const d1r = r - c1[0];
+          const d1g = g - c1[1];
+          const d1b = b - c1[2];
+          const d2r = r - c2[0];
+          const d2g = g - c2[1];
+          const d2b = b - c2[2];
+          if (d1r * d1r + d1g * d1g + d1b * d1b <= d2r * d2r + d2g * d2g + d2b * d2b) {
+            w1 += weight;
+            lr1 += SRGB_TO_LINEAR[r] * weight;
+            lg1 += SRGB_TO_LINEAR[g] * weight;
+            lb1 += SRGB_TO_LINEAR[b] * weight;
+            sr1 += r * weight;
+            sg1 += g * weight;
+            sb1 += b * weight;
+          } else {
+            w2 += weight;
+            lr2 += SRGB_TO_LINEAR[r] * weight;
+            lg2 += SRGB_TO_LINEAR[g] * weight;
+            lb2 += SRGB_TO_LINEAR[b] * weight;
+            sr2 += r * weight;
+            sg2 += g * weight;
+            sb2 += b * weight;
+          }
+        }
+      }
+      if (w1 > 0) c1 = [sr1 / w1, sg1 / w1, sb1 / w1];
+      if (w2 > 0) c2 = [sr2 / w2, sg2 / w2, sb2 / w2];
+    }
+    if (w1 <= 0 && w2 <= 0) return null;
+    const dominantSecond = w2 > w1;
+    let pickSecond = dominantSecond;
+    if (mode !== 'dominant' && w1 > 0 && w2 > 0) {
+      const minorityWeight = Math.min(w1, w2);
+      const minorityShare = minorityWeight / totalWeight;
+      const cr = c1[0] - c2[0];
+      const cg = c1[1] - c2[1];
+      const cb = c1[2] - c2[2];
+      const separation = Math.sqrt(cr * cr + cg * cg + cb * cb);
+      const minorityColor = dominantSecond ? c1 : c2;
+      const dominantColor = dominantSecond ? c2 : c1;
+      const minorityLuma = 0.2126 * minorityColor[0] + 0.7152 * minorityColor[1] + 0.0722 * minorityColor[2];
+      const dominantLuma = 0.2126 * dominantColor[0] + 0.7152 * dominantColor[1] + 0.0722 * dominantColor[2];
+      const minShare = clamp(0.12 + (0.7 - detailStrength) * 0.25, 0.06, 0.35);
+      const maxShare = clamp(0.35 + (detailStrength - 0.7) * 0.1, 0.25, 0.4);
+      const minSeparation = clamp(45 + (0.7 - detailStrength) * 30, 30, 75);
+      const darkGap = clamp(22 + (0.7 - detailStrength) * 20, 12, 42);
+      const strongDarkDetail = minorityLuma + darkGap < dominantLuma;
+      pickSecond = minorityShare >= minShare
+        && minorityShare <= maxShare
+        && separation >= minSeparation
+        && strongDarkDetail
+        ? !dominantSecond
+        : dominantSecond;
+    }
+    if (pickSecond && w2 > 0) {
+      return {
+        rgb: [lr2 / w2, lg2 / w2, lb2 / w2],
+        alternateRgb: w1 > 0 ? [lr1 / w1, lg1 / w1, lb1 / w1] : null,
+        minority: w2 < w1
+      };
+    }
+    if (w1 > 0) {
+      return {
+        rgb: [lr1 / w1, lg1 / w1, lb1 / w1],
+        alternateRgb: w2 > 0 ? [lr2 / w2, lg2 / w2, lb2 / w2] : null,
+        minority: false
+      };
+    }
+    return { rgb: [lr2 / w2, lg2 / w2, lb2 / w2], alternateRgb: null, minority: true };
+  }
+
+  function areaResample(img, mask, width, height, options) {
+    options = options || {};
+    const detailStrength = Number.isFinite(options.detailStrength)
+      ? clamp(options.detailStrength, 0, 1)
+      : 0.7;
+    const detailMode = detailStrength <= 0.001 || options.detailSampling === 'average'
+      ? 'average'
+      : options.detailSampling === 'dominant'
+        ? 'dominant'
+        : 'auto';
+    const detailVariance = Number.isFinite(options.detailVariance)
+      ? options.detailVariance
+      : clamp(0.002 + (0.7 - detailStrength) * 0.006, 0.0002, 0.008);
     const count = width * height;
     const result = {
       width: width,
@@ -690,7 +962,12 @@
       coverage: new Float32Array(count),
       variance: new Float32Array(count),
       edgeX: new Float32Array(count),
-      edgeY: new Float32Array(count)
+      edgeY: new Float32Array(count),
+      alternateRgb: new Float32Array(count * 3),
+      alternateValid: new Uint8Array(count),
+      minority: new Uint8Array(count),
+      detailCells: 0,
+      minorityCells: 0
     };
     const cellWidth = img.width / width;
     const cellHeight = img.height / height;
@@ -706,6 +983,9 @@
         let r = 0;
         let g = 0;
         let b = 0;
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
         let secondMoment = 0;
         const yStart = Math.max(0, Math.floor(sy));
         const yEnd = Math.min(img.height - 1, Math.ceil(ey) - 1);
@@ -728,6 +1008,9 @@
             r += lr * weight;
             g += lg * weight;
             b += lb * weight;
+            sr += img.data[offset] * weight;
+            sg += img.data[offset + 1] * weight;
+            sb += img.data[offset + 2] * weight;
             secondMoment += (lr * lr + lg * lg + lb * lb) * weight;
           }
         }
@@ -737,14 +1020,106 @@
         const rr = r / foregroundArea;
         const gg = g / foregroundArea;
         const bb = b / foregroundArea;
-        result.linearRgb[rgb] = rr;
-        result.linearRgb[rgb + 1] = gg;
-        result.linearRgb[rgb + 2] = bb;
-        result.variance[gridPixel] = Math.max(0, secondMoment / foregroundArea - (rr * rr + gg * gg + bb * bb));
+        const variance = Math.max(0, secondMoment / foregroundArea - (rr * rr + gg * gg + bb * bb));
+        result.variance[gridPixel] = variance;
+        let representative = [rr, gg, bb];
+        if (detailMode !== 'average' && variance > detailVariance && foregroundArea >= 4) {
+          const detail = sampleCellDetail(
+            img,
+            mask,
+            sx,
+            ex,
+            sy,
+            ey,
+            [sr / foregroundArea, sg / foregroundArea, sb / foregroundArea],
+            detailMode,
+            detailStrength
+          );
+          if (detail) {
+            representative = detail.rgb;
+            result.detailCells++;
+            if (detail.alternateRgb) {
+              result.alternateRgb[rgb] = detail.alternateRgb[0];
+              result.alternateRgb[rgb + 1] = detail.alternateRgb[1];
+              result.alternateRgb[rgb + 2] = detail.alternateRgb[2];
+              result.alternateValid[gridPixel] = 1;
+            }
+            if (detail.minority) {
+              result.minority[gridPixel] = 1;
+              result.minorityCells++;
+            }
+          }
+        }
+        result.linearRgb[rgb] = representative[0];
+        result.linearRgb[rgb + 1] = representative[1];
+        result.linearRgb[rgb + 2] = representative[2];
       }
     }
+    filterMinorityDetails(result);
     computeEdges(result);
     return result;
+  }
+
+  function filterMinorityDetails(samples) {
+    const width = samples.width;
+    const height = samples.height;
+    const total = width * height;
+    const minority = samples.minority;
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    const cells = [];
+    let removed = 0;
+    for (let start = 0; start < total; start++) {
+      if (!minority[start] || visited[start]) continue;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      visited[start] = 1;
+      cells.length = 0;
+      let minX = width;
+      let minY = height;
+      let maxX = -1;
+      let maxY = -1;
+      while (head < tail) {
+        const pixel = queue[head++];
+        cells.push(pixel);
+        const x = pixel % width;
+        const y = (pixel - x) / width;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            const next = ny * width + nx;
+            if (!minority[next] || visited[next]) continue;
+            visited[next] = 1;
+            queue[tail++] = next;
+          }
+        }
+      }
+      const longSide = Math.max(maxX - minX + 1, maxY - minY + 1);
+      const shortSide = Math.min(maxX - minX + 1, maxY - minY + 1);
+      const thin = longSide >= 3 && (shortSide <= 2 || cells.length <= longSide * 1.8);
+      if (thin) continue;
+      for (let i = 0; i < cells.length; i++) {
+        const pixel = cells[i];
+        if (!samples.alternateValid[pixel]) continue;
+        const rgb = pixel * 3;
+        samples.linearRgb[rgb] = samples.alternateRgb[rgb];
+        samples.linearRgb[rgb + 1] = samples.alternateRgb[rgb + 1];
+        samples.linearRgb[rgb + 2] = samples.alternateRgb[rgb + 2];
+        minority[pixel] = 0;
+        removed++;
+      }
+    }
+    samples.minorityCells -= removed;
+    return removed;
   }
 
   function computeEdges(samples) {
@@ -859,6 +1234,177 @@
     if (palette[a].code < palette[b].code) return -1;
     if (palette[a].code > palette[b].code) return 1;
     return a - b;
+  }
+
+  function createSeededRandom(seed) {
+    let state = (seed >>> 0) || 0x9e3779b9;
+    return function () {
+      state = (Math.imul(state ^ (state >>> 16), 0x45d9f3b) + 0x1b873593) >>> 0;
+      return state / 4294967296;
+    };
+  }
+
+  function nearestPaletteIndex(lab, palette, used) {
+    let best = -1;
+    let bestDistance = Infinity;
+    for (let i = 0; i < palette.length; i++) {
+      if (used && used[i]) continue;
+      const distance = ciede2000(lab, palette[i].lab);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+    return { index: best, distance: bestDistance };
+  }
+
+  function selectAdaptivePalette(samples, palette, maxColors) {
+    if (!maxColors || maxColors <= 1 || maxColors >= palette.length) return palette;
+    const count = samples.width * samples.height;
+    const labs = new Float32Array(count * 3);
+    const weights = new Float32Array(count);
+    const validPixels = [];
+    let totalWeight = 0;
+    let blackWeight = 0;
+    let whiteWeight = 0;
+    for (let pixel = 0; pixel < count; pixel++) {
+      if (!validCell(samples, pixel)) continue;
+      const lab = targetLabAt(samples, pixel);
+      labs[pixel * 3] = lab[0];
+      labs[pixel * 3 + 1] = lab[1];
+      labs[pixel * 3 + 2] = lab[2];
+      const weight = 1 + Math.min(1, samples.variance[pixel] * 12);
+      weights[pixel] = weight;
+      totalWeight += weight;
+      if (lab[0] < 12) blackWeight += weight;
+      if (lab[0] > 95) whiteWeight += weight;
+      validPixels.push(pixel);
+    }
+    if (validPixels.length < 2 || totalWeight <= 0) return palette;
+
+    let hash = 2166136261;
+    const step = Math.max(3, Math.floor(labs.length / 240));
+    for (let i = 0; i < labs.length; i += step) {
+      hash ^= Math.round(labs[i] * 10) & 0xffff;
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= maxColors;
+    hash = Math.imul(hash, 16777619);
+    const random = createSeededRandom(hash);
+
+    const k = Math.min(maxColors, validPixels.length);
+    const centers = new Float64Array(k * 3);
+    const distances = new Float64Array(validPixels.length);
+    let first = Math.floor(random() * validPixels.length);
+    const firstPixel = validPixels[first];
+    centers[0] = labs[firstPixel * 3];
+    centers[1] = labs[firstPixel * 3 + 1];
+    centers[2] = labs[firstPixel * 3 + 2];
+    for (let center = 1; center < k; center++) {
+      let totalDistance = 0;
+      for (let i = 0; i < validPixels.length; i++) {
+        const pixel = validPixels[i];
+        let best = Infinity;
+        for (let c = 0; c < center; c++) {
+          const dl = labs[pixel * 3] - centers[c * 3];
+          const da = labs[pixel * 3 + 1] - centers[c * 3 + 1];
+          const db = labs[pixel * 3 + 2] - centers[c * 3 + 2];
+          const distance = dl * dl + da * da + db * db;
+          if (distance < best) best = distance;
+        }
+        const weighted = best * weights[pixel];
+        distances[i] = weighted;
+        totalDistance += weighted;
+      }
+      let picked = validPixels.length - 1;
+      if (totalDistance > 0) {
+        const target = random() * totalDistance;
+        let accumulated = 0;
+        for (let i = 0; i < distances.length; i++) {
+          accumulated += distances[i];
+          if (accumulated >= target) {
+            picked = i;
+            break;
+          }
+        }
+      }
+      const pixel = validPixels[picked];
+      centers[center * 3] = labs[pixel * 3];
+      centers[center * 3 + 1] = labs[pixel * 3 + 1];
+      centers[center * 3 + 2] = labs[pixel * 3 + 2];
+    }
+
+    const assignments = new Uint16Array(validPixels.length);
+    const sums = new Float64Array(k * 3);
+    const clusterWeights = new Float64Array(k);
+    for (let iteration = 0; iteration < 8; iteration++) {
+      sums.fill(0);
+      clusterWeights.fill(0);
+      for (let i = 0; i < validPixels.length; i++) {
+        const pixel = validPixels[i];
+        let best = 0;
+        let bestDistance = Infinity;
+        for (let c = 0; c < k; c++) {
+          const dl = labs[pixel * 3] - centers[c * 3];
+          const da = labs[pixel * 3 + 1] - centers[c * 3 + 1];
+          const db = labs[pixel * 3 + 2] - centers[c * 3 + 2];
+          const distance = dl * dl + da * da + db * db;
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = c;
+          }
+        }
+        assignments[i] = best;
+        const weight = weights[pixel];
+        sums[best * 3] += labs[pixel * 3] * weight;
+        sums[best * 3 + 1] += labs[pixel * 3 + 1] * weight;
+        sums[best * 3 + 2] += labs[pixel * 3 + 2] * weight;
+        clusterWeights[best] += weight;
+      }
+      for (let c = 0; c < k; c++) {
+        if (clusterWeights[c] <= 0) continue;
+        centers[c * 3] = sums[c * 3] / clusterWeights[c];
+        centers[c * 3 + 1] = sums[c * 3 + 1] / clusterWeights[c];
+        centers[c * 3 + 2] = sums[c * 3 + 2] / clusterWeights[c];
+      }
+    }
+
+    const clusters = [];
+    for (let c = 0; c < k; c++) {
+      if (clusterWeights[c] <= 0) continue;
+      clusters.push({
+        lab: [centers[c * 3], centers[c * 3 + 1], centers[c * 3 + 2]],
+        weight: clusterWeights[c]
+      });
+    }
+    clusters.sort(function (a, b) { return b.weight - a.weight; });
+
+    const used = Object.create(null);
+    const picked = [];
+    const lock = function (lab) {
+      const nearest = nearestPaletteIndex(lab, palette, used);
+      if (nearest.index >= 0) {
+        used[nearest.index] = true;
+        picked.push(nearest.index);
+      }
+    };
+    if (blackWeight / totalWeight >= 0.004) lock([0, 0, 0]);
+    const whiteIndex = findWhiteIndex(palette);
+    if (whiteWeight / totalWeight >= 0.004 && whiteIndex >= 0 && !used[whiteIndex]) {
+      used[whiteIndex] = true;
+      picked.push(whiteIndex);
+    }
+    for (let i = 0; i < clusters.length && picked.length < maxColors; i++) {
+      const cluster = clusters[i];
+      const nearestUsed = nearestPaletteIndex(cluster.lab, palette, null);
+      const nearestFree = nearestPaletteIndex(cluster.lab, palette, used);
+      if (nearestFree.index < 0) continue;
+      if (nearestFree.distance > 14 || nearestFree.distance > nearestUsed.distance + 4) continue;
+      used[nearestFree.index] = true;
+      picked.push(nearestFree.index);
+    }
+    if (picked.length < 2) return palette;
+    return picked.map(function (index) { return palette[index]; });
   }
 
   function candidateCost(candidates, pixel, label) {
@@ -1278,6 +1824,165 @@
     return changed ? target : -1;
   }
 
+  function toneRgb(rgb, contrast, saturation) {
+    let r = rgb[0];
+    let g = rgb[1];
+    let b = rgb[2];
+    if (contrast) {
+      const factor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+      r = (r - 128) * factor + 128;
+      g = (g - 128) * factor + 128;
+      b = (b - 128) * factor + 128;
+    }
+    if (saturation) {
+      const factor = 1 + saturation / 100;
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = luma + (r - luma) * factor;
+      g = luma + (g - luma) * factor;
+      b = luma + (b - luma) * factor;
+    }
+    return [
+      clamp(Math.round(r), 0, 255),
+      clamp(Math.round(g), 0, 255),
+      clamp(Math.round(b), 0, 255)
+    ];
+  }
+
+  function adjustCellsTone(cells, palette, contrast, saturation, allowedIndexes) {
+    contrast = clamp(Number(contrast) || 0, -100, 100);
+    saturation = clamp(Number(saturation) || 0, -100, 100);
+    if (!contrast && !saturation) return cells;
+    const prepared = Array.isArray(palette) ? palette : preparePalette(palette);
+    const used = Object.create(null);
+    if (allowedIndexes && allowedIndexes.length) {
+      for (let i = 0; i < allowedIndexes.length; i++) {
+        used[allowedIndexes[i]] = true;
+      }
+    } else {
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] >= 0) used[cells[i]] = true;
+      }
+    }
+    const entries = [];
+    for (let i = 0; i < prepared.length; i++) {
+      if (used[prepared[i].sourceIndex]) entries.push(prepared[i]);
+    }
+    const mapping = Object.create(null);
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const target = srgbToLab(toneRgb(entry.rgb, contrast, saturation));
+      let best = entry.sourceIndex;
+      let bestDistance = Infinity;
+      for (let j = 0; j < entries.length; j++) {
+        const distance = ciede2000(target, entries[j].lab);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = entries[j].sourceIndex;
+        }
+      }
+      mapping[entry.sourceIndex] = best;
+    }
+    const output = new Int16Array(cells.length);
+    for (let i = 0; i < cells.length; i++) {
+      const value = cells[i];
+      output[i] = value >= 0 && mapping[value] != null ? mapping[value] : value;
+    }
+    return output;
+  }
+
+  function applyFinalAdjustments(cells, palette, width, height, detailLevel, allowedIndexes) {
+    const parsedLevel = Number(detailLevel);
+    detailLevel = clamp(Math.round(Number.isFinite(parsedLevel) ? parsedLevel : 3), 0, 6);
+    const amount = (detailLevel - 3) / 3;
+    if (!amount) return cells;
+    const prepared = Array.isArray(palette) ? palette : preparePalette(palette);
+    const allowed = Object.create(null);
+    if (allowedIndexes && allowedIndexes.length) {
+      for (let i = 0; i < allowedIndexes.length; i++) allowed[allowedIndexes[i]] = true;
+    } else {
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] >= 0) allowed[cells[i]] = true;
+      }
+    }
+    const entries = [];
+    const bySource = Object.create(null);
+    for (let i = 0; i < prepared.length; i++) {
+      const entry = prepared[i];
+      if (allowed[entry.sourceIndex]) {
+        entries.push(entry);
+        bySource[entry.sourceIndex] = entry;
+      }
+    }
+    if (!entries.length) return cells;
+    const contrast = amount < 0 ? amount * 25 : amount * 30;
+    const saturation = amount < 0 ? amount * 20 : amount * 25;
+    const blend = amount < 0 ? -amount * 0.62 : amount * 0.55;
+    const output = new Int16Array(cells.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = y * width + x;
+        const value = cells[index];
+        if (value < 0 || !bySource[value]) {
+          output[index] = value;
+          continue;
+        }
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let count = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            const neighbor = bySource[cells[ny * width + nx]];
+            if (!neighbor) continue;
+            sumR += neighbor.rgb[0];
+            sumG += neighbor.rgb[1];
+            sumB += neighbor.rgb[2];
+            count++;
+          }
+        }
+        const current = bySource[value].rgb;
+        let r = current[0];
+        let g = current[1];
+        let b = current[2];
+        if (count) {
+          const averageR = sumR / count;
+          const averageG = sumG / count;
+          const averageB = sumB / count;
+          if (amount < 0) {
+            r += (averageR - r) * blend;
+            g += (averageG - g) * blend;
+            b += (averageB - b) * blend;
+          } else {
+            r += (r - averageR) * blend;
+            g += (g - averageG) * blend;
+            b += (b - averageB) * blend;
+          }
+        }
+        const target = srgbToLab(toneRgb([r, g, b], contrast, saturation));
+        let best = value;
+        let bestDistance = Infinity;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const dl = target[0] - entry.lab[0];
+          const da = target[1] - entry.lab[1];
+          const db = target[2] - entry.lab[2];
+          const distance = dl * dl + da * da + db * db;
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = entry.sourceIndex;
+          }
+        }
+        output[index] = best;
+      }
+    }
+    return output;
+  }
+
   function findWhiteIndex(palette) {
     for (let i = 0; i < palette.length; i++) if (palette[i].code === 'H2') return i;
     for (let i = 0; i < palette.length; i++) {
@@ -1330,11 +2035,33 @@
     mask = fitted.mask;
     work = extendMaskedRgb(work, mask);
 
-    const samples = areaResample(work, mask, width, height);
+    const scaleRatio = Math.max(work.width / width, work.height / height);
+    const saturationBoost = Number.isFinite(options.saturationBoost)
+      ? clamp(options.saturationBoost, 0.5, 1.8)
+      : 1.06;
+    if (options.autoContrast !== false) {
+      const strength = Number.isFinite(options.autoContrastStrength)
+        ? options.autoContrastStrength
+        : 0.65;
+      work = autoLevelImage(work, mask, strength, saturationBoost);
+    }
+    let sharpened = false;
+    if (options.sharpen === true && scaleRatio >= 3) {
+      const amount = Number.isFinite(options.sharpenAmount)
+        ? options.sharpenAmount
+        : clamp(0.12 + (scaleRatio - 4) * 0.025, 0.1, 0.35);
+      work = sharpenImage(work, mask, amount);
+      sharpened = true;
+    }
+
+    const samples = areaResample(work, mask, width, height, options);
     const requestedColors = options.maxColors || options.k || 30;
     let topK = options.topK || (requestedColors <= 20 ? 5 : requestedColors <= 30 ? 6 : 5);
     topK = Math.max(3, topK);
-    const candidates = buildCandidates(samples, palette, topK);
+    const activePalette = options.adaptivePalette === false
+      ? palette
+      : selectAdaptivePalette(samples, palette, requestedColors);
+    const candidates = buildCandidates(samples, activePalette, topK);
     const spatialOptions = {
       smoothness: Number.isFinite(options.smoothness) ? options.smoothness : 0.35,
       edgeSigma: Number.isFinite(options.edgeSigma) ? options.edgeSigma : 0.12,
@@ -1350,13 +2077,13 @@
       }
       optimized = { labels: initialLabels, iterations: 0 };
     } else {
-      optimized = optimizeSpatial(samples, palette, candidates, spatialOptions);
+      optimized = optimizeSpatial(samples, activePalette, candidates, spatialOptions);
     }
     const labels = optimized.labels;
 
     let cleanupCells = 0;
     if (options.denoise !== false) {
-      cleanupCells += cleanupRegions(samples, palette, candidates, labels, {
+      cleanupCells += cleanupRegions(samples, activePalette, candidates, labels, {
         smoothness: spatialOptions.smoothness,
         edgeSigma: spatialOptions.edgeSigma,
         maxRegionSize: Math.max(width, height) > 80 ? 2 : 1,
@@ -1367,17 +2094,68 @@
     }
     const budgetCells = enforceColorBudget(
       samples,
-      palette,
+      activePalette,
       candidates,
       labels,
-      Math.max(1, Math.min(requestedColors, palette.length)),
+      Math.max(1, Math.min(requestedColors, activePalette.length)),
       spatialOptions
     );
 
-    const cells = new Int16Array(width * height);
+    let cells = new Int16Array(width * height);
     cells.fill(-1);
     for (let pixel = 0; pixel < cells.length; pixel++) {
-      if (samples.coverage[pixel] >= 0.5) cells[pixel] = labels[pixel];
+      if (samples.coverage[pixel] >= 0.5) {
+        cells[pixel] = activePalette[labels[pixel]].sourceIndex;
+      }
+    }
+    const postContrast = Number.isFinite(options.postContrast)
+      ? clamp(options.postContrast, -100, 100)
+      : 0;
+    const postSaturation = Number.isFinite(options.postSaturation)
+      ? clamp(options.postSaturation, -100, 100)
+      : 0;
+    const postDetailLevel = Number.isFinite(options.postDetailLevel)
+      ? clamp(Math.round(options.postDetailLevel), 0, 6)
+      : null;
+    let paletteIndexes;
+    if (activePalette.length <= requestedColors) {
+      paletteIndexes = activePalette.map(function (entry) { return entry.sourceIndex; });
+    } else {
+      const usedIndexes = Object.create(null);
+      for (let i = 0; i < cells.length; i++) {
+        if (cells[i] >= 0) usedIndexes[cells[i]] = true;
+      }
+      paletteIndexes = Object.keys(usedIndexes).map(function (value) { return Number(value); });
+    }
+    let toneAdjustedCells = 0;
+    if (postContrast || postSaturation) {
+      const toned = adjustCellsTone(
+        cells,
+        palette,
+        postContrast,
+        postSaturation,
+        paletteIndexes
+      );
+      for (let i = 0; i < cells.length; i++) {
+        if (toned[i] !== cells[i]) toneAdjustedCells++;
+      }
+      cells = toned;
+    }
+    const baseCells = cells.slice();
+    let detailAdjustedCells = 0;
+    if (postDetailLevel != null) {
+      const detailed = applyFinalAdjustments(
+        cells,
+        palette,
+        width,
+        height,
+        postDetailLevel,
+        paletteIndexes
+      );
+      for (let i = 0; i < cells.length; i++) {
+        if (detailed[i] !== cells[i]) detailAdjustedCells++;
+      }
+      cells = detailed;
     }
     let outlineIndex = -1;
     if (options.outlineOn) {
@@ -1401,14 +2179,28 @@
       spatialIterations: optimized.iterations,
       cleanupCells: cleanupCells,
       budgetCells: budgetCells,
+      detailCells: samples.detailCells,
+      minorityCells: samples.minorityCells,
+      adaptiveColors: activePalette.length,
+      detailStrength: Number.isFinite(options.detailStrength) ? options.detailStrength : 0.7,
+      saturationBoost: saturationBoost,
+      autoContrast: options.autoContrast !== false,
+      postContrast: postContrast,
+      postSaturation: postSaturation,
+      toneAdjustedCells: toneAdjustedCells,
+      postDetailLevel: postDetailLevel,
+      detailAdjustedCells: detailAdjustedCells,
+      sharpened: sharpened,
       elapsedMs: Date.now() - started
     };
     return {
       cells: cells,
+      baseCells: baseCells,
       w: width,
       h: height,
       src: null,
       outlineIndex: outlineIndex,
+      paletteIndexes: paletteIndexes,
       diagnostics: diagnostics
     };
   }
@@ -1519,6 +2311,8 @@
     processImage: processImage,
     processImageAsync: processImageAsync,
     generateFromRgba: generateFromRgba,
+    adjustCellsTone: adjustCellsTone,
+    applyFinalAdjustments: applyFinalAdjustments,
     _test: {
       srgbToLab: srgbToLab,
       ciede2000: ciede2000,
@@ -1526,6 +2320,7 @@
       connectedBorderSeeds: connectedBorderSeeds,
       createBackgroundMatcher: createBackgroundMatcher,
       areaResample: areaResample,
+      sampleCellDetail: sampleCellDetail,
       preparePalette: preparePalette,
       findWhiteIndex: findWhiteIndex
     }
@@ -1538,7 +2333,10 @@
       if (!message || message.type !== 'generate') return;
       try {
         const result = generateFromRgba(message.img, message.options);
-        self.postMessage({ type: 'done', result: result }, [result.cells.buffer]);
+        self.postMessage(
+          { type: 'done', result: result },
+          result.baseCells ? [result.cells.buffer, result.baseCells.buffer] : [result.cells.buffer]
+        );
       } catch (error) {
         self.postMessage({
           type: 'error',
